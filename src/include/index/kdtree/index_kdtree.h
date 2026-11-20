@@ -12,6 +12,7 @@
 #define INDEX_KDTREE_H
 
 #include <index/index.h>
+#include <utils/structures/random.h>
 
 #include <cstdint>
 #include <vector>
@@ -35,34 +36,55 @@ struct KDNode {
   idx_t end;          ///< one past last index into point_ids (leaf nodes only)
 };
 
-/** Exact k-NN index backed by a KD-tree.
+/** Approximate k-NN index backed by FLANN-style randomized KD-trees.
  *
- * Stores the full vectors (like IndexFlat) plus a KD-tree over them, and
- * answers k-NN queries exactly via backtracking with hypersphere/hyperplane
- * pruning. Only the L2 metric is supported.
+ * Stores the full vectors (like IndexFlat) plus `num_trees` independently
+ * randomized KD-trees over them. Each tree picks its split axis at random
+ * among the few highest-spread dimensions, so the trees disagree on where
+ * they are "blind"; a single best-bin-first search shares one priority queue
+ * across all trees and always expands the globally closest unexplored branch.
+ * This recovers useful recall in high dimension, where a single exact KD-tree
+ * degrades to an exhaustive scan.
  *
- * KD-trees prune effectively in low dimension; as d grows the backtracking
- * visits most of the tree and the search degrades toward an exhaustive scan.
- * Results remain exact at any dimension.
+ * The search is approximate: it stops after examining at most `max_checks`
+ * leaf nodes (see KDTreeSearchParameters), trading recall for speed. Only the
+ * L2 metric is supported. Returned distances are squared L2.
  */
+/** Search parameters for IndexKDTree.
+ *
+ * max_checks is the budget of leaf nodes examined per query, summed across all
+ * trees (FLANN's "checks"): larger = higher recall, slower. max_checks <= 0
+ * selects a built-in default proportional to num_trees.
+ */
+struct KDTreeSearchParameters : SearchParameters {
+  int max_checks = 0;
+};
+
 struct IndexKDTree : Index {
   /// max number of points stored in a leaf node
   int leaf_size;
 
+  /// number of independently randomized trees
+  int num_trees;
+
   /// full dataset, row-major, size n_total * d
   std::vector<float> xb;
 
-  /// tree nodes; nodes[0] is the root once the tree is built
-  std::vector<KDNode> nodes;
+  /// per-tree node arrays; trees[t][0] is tree t's root once built
+  std::vector<std::vector<KDNode>> trees;
 
-  /// permutation of [0, n_total) grouping points by leaf
-  std::vector<idx_t> point_ids;
+  /// per-tree permutation of [0, n_total) grouping points by leaf
+  std::vector<std::vector<idx_t>> tree_point_ids;
 
-  /// whether `nodes`/`point_ids` are consistent with `xb`
+  /// whether `trees`/`tree_point_ids` are consistent with `xb`
   bool tree_built;
 
+  /// RNG for randomized split-axis selection (fixed seed for reproducibility)
+  RandomGenerator rng;
+
   explicit IndexKDTree(idx_t d,  ///< dimensionality of the input vectors
-                       MetricType metric = kMetricL2, int leaf_size = 16);
+                       MetricType metric = kMetricL2, int leaf_size = 16,
+                       int num_trees = 4);
 
   /// default ctor for deserialization
   IndexKDTree();

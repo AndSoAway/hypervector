@@ -181,15 +181,22 @@ Index* ReadIndex(IOReader* f, int io_flags) {
     return idx.release();
   }
 
-  if (h == fourcc("IKDt")) {
+  if (h == fourcc("IKDr")) {
     auto idx = std::make_unique<IndexKDTree>();
     read_index_header(*idx, f);
     int leaf_size_i;
+    int num_trees_i;
     READ1(leaf_size_i);
+    READ1(num_trees_i);
     idx->leaf_size = leaf_size_i;
+    idx->num_trees = num_trees_i;
     READVECTOR(idx->xb);
-    READVECTOR(idx->nodes);
-    READVECTOR(idx->point_ids);
+    idx->trees.resize(num_trees_i);
+    idx->tree_point_ids.resize(num_trees_i);
+    for (int t = 0; t < num_trees_i; t++) {
+      READVECTOR(idx->trees[t]);
+      READVECTOR(idx->tree_point_ids[t]);
+    }
     idx->tree_built = true;
     return idx.release();
   }

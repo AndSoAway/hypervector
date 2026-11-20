@@ -286,8 +286,9 @@ struct IndexHNSWFlat : Index {
 
 struct IndexKDTree : Index {
   int leaf_size;
+  int num_trees;
   explicit IndexKDTree(idx_t d, MetricType metric = kMetricL2,
-                       int leaf_size = 16);
+                       int leaf_size = 16, int num_trees = 4);
   void BuildTree();
 };
 

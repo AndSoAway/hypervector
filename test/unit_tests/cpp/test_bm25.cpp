@@ -18,11 +18,19 @@
 #include <utils/algo/bm25/inverted_index.h>
 
 #include <utils/algo/bm25/bm25.h>
+#include <utils/algo/bm25/text_to_sparse.h>
+#include <persistence/io.h>
+#include <persistence/index_io.h>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -376,4 +384,193 @@ TEST(BM25InvertedIndex, ConcurrentSearchIsConsistent) {
   for (int t = 0; t < kThreads; ++t) {
     EXPECT_EQ(mismatches[t], 0) << "thread " << t << " saw inconsistent results";
   }
+}
+
+namespace {
+std::vector<uint8_t> Snapshot(const hypervec::BM25InvertedIndex& index,
+                              const hypervec::TextToSparse* text = nullptr) {
+  hypervec::VectorIOWriter writer;
+  index.Save(&writer, text);
+  return writer.data;
+}
+
+void ExpectSameRow(const hypervec::SparseRow& a, const hypervec::SparseRow& b) {
+  ASSERT_EQ(a.nnz(), b.nnz());
+  for (size_t i = 0; i < a.nnz(); ++i) {
+    EXPECT_EQ(a.index_at(i), b.index_at(i));
+    EXPECT_FLOAT_EQ(a.value_at(i), b.value_at(i));
+  }
+}
+
+void ExpectSameSearch(const hypervec::BM25InvertedIndex& a,
+                      const hypervec::BM25InvertedIndex& b,
+                      const hypervec::SparseRow& query, float avgdl) {
+  hypervec::SparseSearchParameters params;
+  params.bm25 = {1.2f, 0.75f, avgdl};
+  float scores_a[5], scores_b[5];
+  hypervec::idx_t ids_a[5], ids_b[5];
+  a.Search(query, 5, scores_a, ids_a, &params);
+  b.Search(query, 5, scores_b, ids_b, &params);
+  for (size_t i = 0; i < 5; ++i) {
+    EXPECT_EQ(ids_a[i], ids_b[i]);
+    EXPECT_FLOAT_EQ(scores_a[i], scores_b[i]);
+  }
+}
+
+struct SnapshotFile {
+  std::filesystem::path path = std::filesystem::temp_directory_path() /
+      ("hypervec-bm25-" + std::to_string(std::random_device{}()) + ".bin");
+  ~SnapshotFile() {
+    std::error_code error;
+    std::filesystem::remove(path, error);
+  }
+};
+}  // namespace
+
+TEST(BM25Persistence, FileRoundTripRestoresSearchAndIncrementalAdd) {
+  hypervec::TextToSparse text;
+  std::vector<hypervec::SparseRow> rows{
+      text.AddDocument({"苹果", "苹果", "香蕉"}),
+      text.AddDocument({}),
+      text.AddDocument({"香蕉", "梨"})};
+  hypervec::BM25InvertedIndex index;
+  index.Add(rows.size(), rows.data(), text.Dict().size());
+  SnapshotFile file;
+  index.Save(file.path.string().c_str(), &text);
+
+  hypervec::BM25InvertedIndex restored;
+  hypervec::TextToSparse restored_text;
+  auto old_row = restored_text.AddDocument({"旧词"});
+  restored.Add(1, &old_row, 1);
+  restored.Load(file.path.string().c_str(), &restored_text);
+  EXPECT_EQ(restored.NumDocs(), 3);
+  EXPECT_EQ(restored_text.NumDocs(), 2);  // TextToSparse excludes empty docs.
+  EXPECT_EQ(restored.Dim(), index.Dim());
+  EXPECT_FLOAT_EQ(restored.Avgdl(), index.Avgdl());
+  EXPECT_FLOAT_EQ(restored_text.Avgdl(), text.Avgdl());
+  EXPECT_EQ(restored_text.Dict().id_to_term_, text.Dict().id_to_term_);
+  EXPECT_EQ(Snapshot(restored, &restored_text), Snapshot(index, &text));
+  for (hypervec::idx_t i = 0; i < 3; ++i) {
+    EXPECT_FLOAT_EQ(restored.RowSum(i), index.RowSum(i));
+  }
+  for (uint32_t i = 0; i < text.Dict().size(); ++i) {
+    EXPECT_EQ(restored.DocFreq(i), index.DocFreq(i));
+  }
+  auto query = text.QueryToSparse({"苹果", "香蕉", "未见词"});
+  ExpectSameRow(query, restored_text.QueryToSparse({"苹果", "香蕉", "未见词"}));
+  ExpectSameSearch(index, restored, query, text.Avgdl());
+
+  auto next = text.AddDocument({"苹果", "新词", "新词"});
+  auto restored_next = restored_text.AddDocument({"苹果", "新词", "新词"});
+  ExpectSameRow(next, restored_next);
+  index.Add(1, &next, text.Dict().size());
+  restored.Add(1, &restored_next, restored_text.Dict().size());
+  EXPECT_EQ(restored.NumDocs(), 4);
+  EXPECT_EQ(Snapshot(restored, &restored_text), Snapshot(index, &text));
+  query = text.QueryToSparse({"新词", "苹果"});
+  ExpectSameRow(query, restored_text.QueryToSparse({"新词", "苹果"}));
+  ExpectSameSearch(index, restored, query, text.Avgdl());
+}
+
+TEST(BM25Persistence, EmptyAndIndexOnlySnapshots) {
+  hypervec::BM25InvertedIndex empty, restored;
+  hypervec::TextToSparse text, restored_text;
+  hypervec::VectorIOReader reader;
+  reader.data = Snapshot(empty, &text);
+  restored.Load(&reader, &restored_text);
+  EXPECT_EQ(restored.NumDocs(), 0);
+  EXPECT_EQ(restored_text.NumDocs(), 0);
+  EXPECT_EQ(Snapshot(restored, &restored_text), reader.data);
+
+  auto row = MakeRow({7}, {2});
+  empty.Add(1, &row, 8);
+  reader = hypervec::VectorIOReader();
+  reader.data = Snapshot(empty);
+  restored.Load(&reader);
+  EXPECT_EQ(restored.Dim(), 8);
+  EXPECT_EQ(Snapshot(restored), reader.data);
+  ExpectSameSearch(empty, restored, MakeRow({7}, {0.8f}), 2);
+  reader.rp = 0;
+  EXPECT_ANY_THROW(restored.Load(&reader, &restored_text));
+  EXPECT_EQ(Snapshot(restored), reader.data);
+
+  reader = hypervec::VectorIOReader();
+  reader.data = Snapshot(hypervec::BM25InvertedIndex(), &text);
+  restored.Load(&reader);
+  EXPECT_EQ(reader.rp, reader.data.size());
+  EXPECT_EQ(restored.NumDocs(), 0);
+}
+
+TEST(BM25Persistence, EveryTruncationLeavesBothObjectsUnchanged) {
+  hypervec::TextToSparse source_text, target_text;
+  auto source_row = source_text.AddDocument({"a", "a", "b"});
+  auto target_row = target_text.AddDocument({"original"});
+  hypervec::BM25InvertedIndex source, target;
+  source.Add(1, &source_row, 2);
+  target.Add(1, &target_row, 1);
+  const auto data = Snapshot(source, &source_text);
+  const auto before = Snapshot(target, &target_text);
+  for (size_t length = 0; length < data.size(); ++length) {
+    SCOPED_TRACE(length);
+    hypervec::VectorIOReader reader;
+    reader.data.assign(data.begin(), data.begin() + length);
+    EXPECT_ANY_THROW(target.Load(&reader, &target_text));
+    EXPECT_EQ(Snapshot(target, &target_text), before);
+  }
+}
+
+TEST(BM25Persistence, RejectsInvalidVersionCountsAndPostings) {
+  hypervec::BM25InvertedIndex index, target;
+  auto row = MakeRow({0}, {2});
+  index.Add(1, &row, 1);
+  const auto valid = Snapshot(index);
+  const auto before = Snapshot(target);
+  auto rejects = [&](size_t offset, const auto& value) {
+    hypervec::VectorIOReader reader;
+    reader.data = valid;
+    std::memcpy(reader.data.data() + offset, &value, sizeof(value));
+    EXPECT_ANY_THROW(target.Load(&reader));
+    EXPECT_EQ(Snapshot(target), before);
+  };
+  // Version-1 fixed-width header and one-document, one-term posting layout.
+  rejects(0, uint32_t(0));
+  rejects(4, uint32_t(999));
+  rejects(8, uint8_t(2));
+  rejects(17, std::numeric_limits<uint64_t>::max());
+  rejects(37, uint32_t(1));                // term outside dim
+  rejects(41, uint64_t(2));                // posting count > documents
+  rejects(49, uint64_t(1));                // doc id outside array
+  rejects(57, std::numeric_limits<float>::quiet_NaN());
+  rejects(61, float(3));                   // inconsistent document length
+
+  const size_t limit = hypervec::get_deserialization_vector_byte_limit();
+  hypervec::set_deserialization_vector_byte_limit(1);
+  hypervec::VectorIOReader reader;
+  reader.data = valid;
+  EXPECT_ANY_THROW(target.Load(&reader));
+  hypervec::set_deserialization_vector_byte_limit(limit);
+  EXPECT_EQ(Snapshot(target), before);
+}
+
+TEST(BM25Persistence, StandaloneTextFilePreservesIdfAndFailedLoadState) {
+  hypervec::TextToSparse text, restored;
+  text.AddDocument({"a", "b", "a"});
+  text.AddDocument({"b"});
+  SnapshotFile file;
+  text.Save(file.path.string().c_str());
+  restored.Load(file.path.string().c_str());
+  ExpectSameRow(text.QueryToSparse({"a", "b"}), restored.QueryToSparse({"a", "b"}));
+  hypervec::VectorIOWriter writer;
+  text.Save(&writer);
+  hypervec::VectorIOReader reader;
+  reader.data = writer.data;
+  const uint64_t invalid_df = 3;
+  std::memcpy(reader.data.data() + reader.data.size() - sizeof(uint64_t),
+              &invalid_df, sizeof(invalid_df));
+  EXPECT_ANY_THROW(restored.Load(&reader));
+  hypervec::VectorIOWriter after;
+  restored.Save(&after);
+  EXPECT_EQ(after.data, writer.data);
+  ExpectSameRow(text.AddDocument({"c", "a"}), restored.AddDocument({"c", "a"}));
+  ExpectSameRow(text.QueryToSparse({"c", "b"}), restored.QueryToSparse({"c", "b"}));
 }

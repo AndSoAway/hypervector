@@ -37,6 +37,13 @@ namespace hypervec {
 struct TextToSparse {
   TextToSparse() = default;
 
+  /// Persist the dictionary, DF, document count and total token count.
+  /// Load is transactional; failed reads leave the existing state intact.
+  void Save(const char* path) const;
+  void Save(IOWriter* writer) const;
+  void Load(const char* path);
+  void Load(IOReader* reader);
+
   /** Build a TF SparseRow from `tokens` and update corpus stats.
    *
    * `tokens` is the output of an Analyzer::Analyze() call (or any pre-split
@@ -66,6 +73,8 @@ struct TextToSparse {
   const TermDictionary& Dict() const { return dict_; }
 
  private:
+  friend struct BM25InvertedIndex;
+  void SwapState(TextToSparse& other);
   mutable std::mutex mu_;
   TermDictionary dict_;
   std::unordered_map<uint32_t, uint64_t> df_;  // term_id → document frequency

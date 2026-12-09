@@ -16,6 +16,10 @@
 
 namespace hypervec {
 
+struct TextToSparse;
+struct IOReader;
+struct IOWriter;
+
 /** BM25 inverted index — concrete implementation of SparseInvertedIndex.
  *
  * Stores documents as term→posting lists.  Each posting carries
@@ -35,6 +39,18 @@ namespace hypervec {
  */
 struct BM25InvertedIndex : SparseInvertedIndex {
   BM25InvertedIndex() = default;
+
+  /// Save/load the inverted index, optionally including the matching text
+  /// dictionary and corpus statistics in the same versioned file. Passing
+  /// text to Load requires a file saved with text. Without text, Load still
+  /// consumes any saved text state. Search parameters remain caller-owned.
+  /// Load replaces state only after a complete successful read. Callers must
+  /// exclude Add/Search/Load while loading, and all writes while saving the
+  /// index and text together, so both objects represent the same snapshot.
+  void Save(const char* path, const TextToSparse* text = nullptr) const;
+  void Save(IOWriter* writer, const TextToSparse* text = nullptr) const;
+  void Load(const char* path, TextToSparse* text = nullptr);
+  void Load(IOReader* reader, TextToSparse* text = nullptr);
 
   /// Add `n` TF SparseRows.  Doc ids are assigned sequentially from the
   /// current count (first Add call assigns ids 0..n-1, next call n..2n-1).

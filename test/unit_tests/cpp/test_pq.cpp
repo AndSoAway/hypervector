@@ -7,6 +7,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <omp.h>
 
 #include <index/flat/index_flat.h>
 #include <quantization/pq/pq.h>
@@ -398,4 +399,30 @@ TEST(ProductQuantizer, ComputeBeforeTrainingThrows) {
   std::vector<uint8_t> code(pq.code_size);
   EXPECT_THROW(pq.ComputeCode(x.data(), code.data()),
                hypervec::HypervecException);
+}
+
+// A subquantizer's initialization must depend on its own seed, not on the
+// worker that happens to train another subquantizer at the same time.
+TEST(ProductQuantizer, TrainingSeedsAreIndependentOfWorkerScheduling) {
+  const auto data = MakeClusteredData(64, 8, 64, 2026);
+  hypervec::PQParameters parameters;
+  parameters.niter = 5;
+  parameters.nredo = 3;
+  parameters.seed = 123;
+  struct ThreadGuard {
+    int previous = omp_get_max_threads();
+    ~ThreadGuard() { omp_set_num_threads(previous); }
+  } guard;
+  omp_set_num_threads(1);
+  hypervec::ProductQuantizer reference(64, 16, 3);
+  reference.Train(512, data.data(), parameters);
+  for (int threads : {2, 4}) {
+    omp_set_num_threads(threads);
+    for (int repeat = 0; repeat < 10; ++repeat) {
+      SCOPED_TRACE(::testing::Message() << "threads=" << threads << " repeat=" << repeat);
+      hypervec::ProductQuantizer actual(64, 16, 3);
+      actual.Train(512, data.data(), parameters);
+      EXPECT_EQ(reference.centroids, actual.centroids);
+    }
+  }
 }

@@ -75,6 +75,7 @@ struct IndexHNSWPQ : IndexHNSW {
   /// Drop the raw-vector scaffold; the index becomes read-only. Idempotent;
   /// calling on an already-frozen index is a no-op.
   void Freeze();
+  void PermuteEntries(const idx_t* perm) override;
 
   /// Forwarders to storage(=IndexPQ) for the standalone codec interface.
   size_t SaCodeSize() const override;

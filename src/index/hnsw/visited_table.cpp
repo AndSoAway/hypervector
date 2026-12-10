@@ -6,35 +6,51 @@
  * source tree.
  */
 
-#include <index/hnsw/visited_table.h>
+#include <index/graph/visited_table.h>
 
-#include <cstring>
+#include <algorithm>
 
 namespace hypervec {
 
-// The vector strategy is faster for get()/set(), but O(size) to initialize.
-// advance() is O(1) except every 250 calls, which are O(size).
-// The hash set strategy is a constant factor slower for get()/set(),
-// but O(1) to construct and O(visits) to advance.
-// A size of ~1M seems to be the threshold where the hash set wins.
+// Vector access is faster, while a hash set avoids initializing a very large
+// array for searches that visit only a small fraction of its nodes.
 size_t visited_table_hashset_threshold = 500000;
 
 VisitedTable::VisitedTable(size_t size, std::optional<bool> use_hashset)
-  : visno(use_hashset.value_or(size >= visited_table_hashset_threshold) ? 0
-                                                                        : 1) {
+    : visno(use_hashset.value_or(size >= visited_table_hashset_threshold) ? 0
+                                                                          : 1),
+      size_(size) {
   if (visno != 0) {
     visited.resize(size, 0);
   }
 }
 
+void VisitedTable::UseCompactTable() {
+  compact_.assign(8192, kEmptyCompactSlot);
+  compact_used_ = 0;
+}
+
+void VisitedTable::GrowCompactTable() {
+  std::vector<uint32_t> larger(compact_.size() * 2, kEmptyCompactSlot);
+  compact_.swap(larger);
+  for (uint32_t key : larger) {
+    if (key != kEmptyCompactSlot) {
+      compact_[CompactSlot(key)] = key;
+    }
+  }
+}
+
 void VisitedTable::advance() {
-  if (visno == 0) {
+  if (!compact_.empty()) {
+    std::fill(compact_.begin(), compact_.end(), kEmptyCompactSlot);
+    compact_used_ = 0;
+  } else if (visno == 0) {
     visited_set.clear();
   } else if (visno < 254) {
-    // 254 rather than 255 because sometimes we use visno and visno+1
+    // 254 rather than 255 because HNSW may use visno + 1 temporarily.
     ++visno;
   } else {
-    memset(visited.data(), 0, sizeof(visited[0]) * visited.size());
+    std::fill(visited.begin(), visited.end(), uint8_t{0});
     visno = 1;
   }
 }

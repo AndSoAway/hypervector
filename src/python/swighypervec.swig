@@ -11,6 +11,9 @@
 %{
 #include <Python.h>
 #include <index/index.h>
+#include <index/nndescent/index_nndescent.h>
+#include <index/lsh/index_lsh.h>
+#include <index/opq/opq_matrix.h>
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
 #include <index/hnsw/index_hnsw_lvq.h>
@@ -89,6 +92,22 @@ void index_train(hypervec::Index* index, PyObject* obj) {
   read_float32_matrix(obj, index->d, &data, &n, &d, &view);
   try {
     call_without_python_gil([&] { index->Train(n, data); });
+  } catch (...) {
+    PyBuffer_Release(&view);
+    throw;
+  }
+  PyBuffer_Release(&view);
+}
+
+void index_build_nndescent(hypervec::Index* index, PyObject* obj) {
+  auto* nnd = dynamic_cast<hypervec::IndexNNDescent*>(index);
+  if (!nnd) throw std::runtime_error("build is available for NNDescent; other indexes use train/add");
+  const float* data = nullptr;
+  hypervec::idx_t n = 0, d = 0;
+  Py_buffer view;
+  read_float32_matrix(obj, index->d, &data, &n, &d, &view);
+  try {
+    call_without_python_gil([&] { nnd->Build(n, data); });
   } catch (...) {
     PyBuffer_Release(&view);
     throw;
@@ -279,6 +298,43 @@ struct Index {
   bool is_trained;
   MetricType metric_type;
   virtual ~Index();
+  virtual void Reset();
+};
+
+struct LSHIndexOptions {
+  size_t table_count;
+  size_t bits_per_table;
+  size_t probe_count;
+  size_t candidate_limit;
+  uint64_t random_seed;
+};
+struct IndexLSH : Index {
+  IndexLSH(idx_t dimension, MetricType metric = kMetricInnerProduct,
+           LSHIndexOptions options = {});
+  void PrepareScoreFilter() const;
+  size_t PrepareScoreFilterReplicas(size_t byte_budget) const;
+};
+%nodefaultctor IndexPreTransform;
+struct IndexPreTransform : Index {};
+%clearnodefaultctor IndexPreTransform;
+
+struct NNDescentIndexOptions {
+  size_t max_degree;
+  size_t ef_search;
+  bool check_relative_distance;
+  size_t nn_descent_iterations;
+  size_t build_threads;
+  double nn_descent_convergence_threshold;
+  uint64_t random_seed;
+  float graph_prune_alpha;
+  size_t graph_min_in_degree;
+};
+%nodefaultctor IndexNNDescent;
+struct IndexNNDescent : Index {};
+%clearnodefaultctor IndexNNDescent;
+struct IndexNNDescentFlat : IndexNNDescent {
+  IndexNNDescentFlat(idx_t dimension, MetricType metric = kMetricL2,
+                     NNDescentIndexOptions options = {}, float metric_arg = 0.0f);
 };
 
 struct IndexFlatIP : Index {
@@ -290,6 +346,9 @@ struct IndexFlatL2 : Index {
 };
 
 struct IndexHNSWFlat : Index {
+  int build_threads;
+  bool shuffled_insert_order;
+  void PrepareL2Pruning();
   IndexHNSWFlat(int d, int M, MetricType metric = kMetricL2);
 };
 
@@ -331,11 +390,15 @@ struct IndexRefineFlat : Index {
 };
 
 struct IndexHNSWLVQ : Index {
+  int build_threads;
+  bool shuffled_insert_order;
   IndexHNSWLVQ(int d, int nlocal, int nbits, int M_hnsw,
                MetricType metric = kMetricL2);
 };
 
 struct IndexHNSWPQ : Index {
+  int build_threads;
+  bool shuffled_insert_order;
   IndexHNSWPQ(int d, int M_pq, int nbits, int M_hnsw,
               MetricType metric = kMetricL2);
 };
@@ -582,6 +645,10 @@ struct BM25InvertedIndex {
     index_add($self, x);
   }
 
+  void build(PyObject* x) {
+    index_build_nndescent($self, x);
+  }
+
   PyObject* search(PyObject* x, hypervec::idx_t k) {
     return index_search_with_params($self, x, k, nullptr);
   }
@@ -589,6 +656,39 @@ struct BM25InvertedIndex {
   PyObject* search_with_params(PyObject* x, hypervec::idx_t k, PyObject* py_params) {
     if (!PyDict_Check(py_params)) {
       throw std::runtime_error("search_with_params: params must be a dict");
+    }
+    if (const auto* nnd = dynamic_cast<const hypervec::IndexNNDescent*>($self)) {
+      hypervec::SearchParametersNNDescent params;
+      params.ef_search = nnd->Options().ef_search;
+      params.check_relative_distance = nnd->Options().check_relative_distance;
+      PyObject* val = PyDict_GetItemString(py_params, "ef_search");
+      if (val) params.ef_search = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "check_relative_distance");
+      if (val) params.check_relative_distance = PyObject_IsTrue(val) != 0;
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
+    }
+    if (dynamic_cast<const hypervec::IndexLSH*>($self)) {
+      hypervec::SearchParametersLSH params;
+      PyObject* val = PyDict_GetItemString(py_params, "probe_count");
+      if (val) params.probe_count = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "candidate_limit");
+      if (val) params.candidate_limit = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "min_table_hits");
+      if (val) params.min_table_hits = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "use_score_filter");
+      if (val) params.use_score_filter = PyObject_IsTrue(val) != 0;
+      val = PyDict_GetItemString(py_params, "score_filter_replica_bytes");
+      if (val) params.score_filter_replica_bytes = PyLong_AsSize_t(val);
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
+    }
+    if (dynamic_cast<const hypervec::IndexPreTransform*>($self)) {
+      hypervec::IVFSearchParameters params;
+      PyObject* val = PyDict_GetItemString(py_params, "nprobe");
+      if (val) params.nprobe = static_cast<hypervec::idx_t>(PyLong_AsLong(val));
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
     }
     if (const auto* hnsw = dynamic_cast<const hypervec::IndexHNSW*>($self)) {
       (void)hnsw;
@@ -618,7 +718,24 @@ struct BM25InvertedIndex {
 
 }  // namespace hypervec
 
+%newobject hypervec::MakeOPQIndex;
+%inline %{
+namespace hypervec {
+IndexPreTransform* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist,
+                                int iterations = 8, int pq_iterations = 25) {
+  if (iterations <= 0 || pq_iterations <= 0)
+    throw std::invalid_argument("OPQ training iterations must be positive");
+  auto result = MakeRoutedOPQ(dimension, m, nbits, nlist);
+  auto* rotation = dynamic_cast<OPQMatrix*>(result->transform.get());
+  rotation->parameters.iterations = iterations;
+  rotation->parameters.pq_parameters.niter = pq_iterations;
+  return result.release();
+}
+}
+%}
+
 %pythoncode %{
+make_opq_index = MakeOPQIndex
 read_index = ReadIndex
 write_index = WriteIndex
 %}

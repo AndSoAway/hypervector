@@ -1732,6 +1732,9 @@ class HNSW:
     def Reset(self) -> None: ...
 
 class IndexHNSW(Index):
+    build_threads: int
+    shuffled_insert_order: bool
+    def PrepareL2Pruning(self) -> None: ...
     hnsw: HNSW
     storage: Index
     own_fields: bool

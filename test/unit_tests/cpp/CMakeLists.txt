@@ -6,6 +6,10 @@
 # HNSW-only test configuration
 
 set(HYPERVEC_TEST_SRC
+  test_index_hnsw_correctness.cpp
+  test_hnsw_graph_storage.cpp
+  test_graph_storage.cpp
+  test_graph_searcher.cpp
   test_opq_lsh_integration.cpp
   test_index_lsh.cpp
   test_opq_matrix.cpp

@@ -309,6 +309,9 @@ struct IndexFlatL2 : Index {
 };
 
 struct IndexHNSWFlat : Index {
+  int build_threads;
+  bool shuffled_insert_order;
+  void PrepareL2Pruning();
   IndexHNSWFlat(int d, int M, MetricType metric = kMetricL2);
 };
 
@@ -350,11 +353,15 @@ struct IndexRefineFlat : Index {
 };
 
 struct IndexHNSWLVQ : Index {
+  int build_threads;
+  bool shuffled_insert_order;
   IndexHNSWLVQ(int d, int nlocal, int nbits, int M_hnsw,
                MetricType metric = kMetricL2);
 };
 
 struct IndexHNSWPQ : Index {
+  int build_threads;
+  bool shuffled_insert_order;
   IndexHNSWPQ(int d, int M_pq, int nbits, int M_hnsw,
               MetricType metric = kMetricL2);
 };

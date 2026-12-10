@@ -6,6 +6,11 @@
 # HNSW-only test configuration
 
 set(HYPERVEC_TEST_SRC
+  test_opq_lsh_integration.cpp
+  test_index_lsh.cpp
+  test_opq_matrix.cpp
+  test_vector_transform.cpp
+  test_index_pre_transform.cpp
   test_bm25.cpp
   test_text_to_sparse.cpp
   test_heap.cpp

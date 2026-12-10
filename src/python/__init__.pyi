@@ -4423,3 +4423,25 @@ class Kmeans:
     def Assign(
         self, x: npt.NDArray[np.float32]
     ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.int64]]: ...
+
+
+# Migrated OPQ / random-hyperplane LSH indexes.
+class LSHIndexOptions:
+    table_count: int
+    bits_per_table: int
+    probe_count: int
+    candidate_limit: int
+    random_seed: int
+    def __init__(self) -> None: ...
+
+class IndexLSH(Index):
+    def __init__(self, dimension: int, metric: int = kMetricInnerProduct,
+                 options: LSHIndexOptions = ...) -> None: ...
+    def PrepareScoreFilter(self) -> None: ...
+    def PrepareScoreFilterReplicas(self, byte_budget: int) -> int: ...
+
+class IndexPreTransform(Index): ...
+
+def MakeOPQIndex(dimension: int, m: int, nbits: int, nlist: int,
+                 iterations: int = 8, pq_iterations: int = 25) -> IndexPreTransform: ...
+make_opq_index = MakeOPQIndex

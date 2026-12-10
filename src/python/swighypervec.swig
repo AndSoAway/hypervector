@@ -11,6 +11,8 @@
 %{
 #include <Python.h>
 #include <index/index.h>
+#include <index/lsh/index_lsh.h>
+#include <index/opq/opq_matrix.h>
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
 #include <index/hnsw/index_hnsw_lvq.h>
@@ -280,6 +282,23 @@ struct Index {
   MetricType metric_type;
   virtual ~Index();
 };
+
+struct LSHIndexOptions {
+  size_t table_count;
+  size_t bits_per_table;
+  size_t probe_count;
+  size_t candidate_limit;
+  uint64_t random_seed;
+};
+struct IndexLSH : Index {
+  IndexLSH(idx_t dimension, MetricType metric = kMetricInnerProduct,
+           LSHIndexOptions options = {});
+  void PrepareScoreFilter() const;
+  size_t PrepareScoreFilterReplicas(size_t byte_budget) const;
+};
+%nodefaultctor IndexPreTransform;
+struct IndexPreTransform : Index {};
+%clearnodefaultctor IndexPreTransform;
 
 struct IndexFlatIP : Index {
   explicit IndexFlatIP(idx_t d);
@@ -590,6 +609,28 @@ struct BM25InvertedIndex {
     if (!PyDict_Check(py_params)) {
       throw std::runtime_error("search_with_params: params must be a dict");
     }
+    if (dynamic_cast<const hypervec::IndexLSH*>($self)) {
+      hypervec::SearchParametersLSH params;
+      PyObject* val = PyDict_GetItemString(py_params, "probe_count");
+      if (val) params.probe_count = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "candidate_limit");
+      if (val) params.candidate_limit = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "min_table_hits");
+      if (val) params.min_table_hits = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "use_score_filter");
+      if (val) params.use_score_filter = PyObject_IsTrue(val) != 0;
+      val = PyDict_GetItemString(py_params, "score_filter_replica_bytes");
+      if (val) params.score_filter_replica_bytes = PyLong_AsSize_t(val);
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
+    }
+    if (dynamic_cast<const hypervec::IndexPreTransform*>($self)) {
+      hypervec::IVFSearchParameters params;
+      PyObject* val = PyDict_GetItemString(py_params, "nprobe");
+      if (val) params.nprobe = static_cast<hypervec::idx_t>(PyLong_AsLong(val));
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
+    }
     if (const auto* hnsw = dynamic_cast<const hypervec::IndexHNSW*>($self)) {
       (void)hnsw;
       hypervec::SearchParametersHNSW params;
@@ -618,7 +659,24 @@ struct BM25InvertedIndex {
 
 }  // namespace hypervec
 
+%newobject hypervec::MakeOPQIndex;
+%inline %{
+namespace hypervec {
+IndexPreTransform* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist,
+                                int iterations = 8, int pq_iterations = 25) {
+  if (iterations <= 0 || pq_iterations <= 0)
+    throw std::invalid_argument("OPQ training iterations must be positive");
+  auto result = MakeRoutedOPQ(dimension, m, nbits, nlist);
+  auto* rotation = dynamic_cast<OPQMatrix*>(result->transform.get());
+  rotation->parameters.iterations = iterations;
+  rotation->parameters.pq_parameters.niter = pq_iterations;
+  return result.release();
+}
+}
+%}
+
 %pythoncode %{
+make_opq_index = MakeOPQIndex
 read_index = ReadIndex
 write_index = WriteIndex
 %}

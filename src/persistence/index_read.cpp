@@ -35,6 +35,8 @@
 #include <optional>
 
 namespace hypervec {
+std::unique_ptr<Index> ReadLSHBody(const Index&, IOReader*);
+std::unique_ptr<Index> ReadPreTransformBody(const Index&, IOReader*, int);
 
 namespace {
 size_t deserialization_loop_limit_ = 0;
@@ -118,6 +120,13 @@ Index* ReadIndex(IOReader* f, int io_flags) {
 
   uint32_t h;
   READ1(h);
+
+  if (h == fourcc("ILSh") || h == fourcc("IPTr")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return (h == fourcc("ILSh") ? ReadLSHBody(header, f) :
+            ReadPreTransformBody(header, f, io_flags)).release();
+  }
 
   if (h == fourcc("IHNf")) {
     auto idxhnsw = std::make_unique<IndexHNSWFlat>();

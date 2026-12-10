@@ -9,6 +9,11 @@ from .loader import *
 
 __all__ = [
     "Index",
+    "IndexLSH",
+    "LSHIndexOptions",
+    "IndexPreTransform",
+    "MakeOPQIndex",
+    "make_opq_index",
     "IndexFlatIP",
     "IndexFlatL2",
     "IndexHNSWFlat",

@@ -37,6 +37,7 @@ The following are entry points for documentation:
 - the [doxygen documentation](https://hypervec.ai/) gives per-class information extracted from code comments
 - to reproduce results from our research papers, [Polysemous codes](https://arxiv.org/abs/1609.01882), refer to the [benchmarks README](benchs/README.md). For [Link and code: Fast indexing with graphs and compact regression codes](https://arxiv.org/abs/1804.09996), see the [link_and_code README](benchs/link_and_code)
 - the [Collection Data Bundle API](docs/collection_bundle.md) documents the collection export / import / purge flow added for the UltraRAG user-exit scenario
+- [OPQ and LSH](docs/opq_lsh_integration.md) describes the new indexes, layout, C++/Python usage, and persistence.
 
 ## Authors
 

@@ -12,6 +12,12 @@ project(hypervec VERSION 1.0.0)
 # =============================================================================
 
 set(HYPERVEC_SRC
+  persistence/opq_lsh_io.cpp
+  index/lsh/index_lsh.cpp
+  index/opq/opq_matrix.cpp
+  index/opq/vector_transform.cpp
+  index/pretransform/index_pre_transform.cpp
+  quantization/quantizer.cpp
   index/index.cpp
   index/ivf/index_ivf.cpp
   index/ivf/index_ivf_flat.cpp
@@ -64,6 +70,11 @@ set(HYPERVEC_SRC
 )
 
 set(HYPERVEC_HEADERS
+  include/index/lsh/index_lsh.h
+  include/index/opq/opq_matrix.h
+  include/index/opq/vector_transform.h
+  include/index/pretransform/index_pre_transform.h
+  include/quantization/quantizer.h
   include/index/index.h
   include/index/ivf/index_ivf.h
   include/index/ivf/index_ivf_flat.h

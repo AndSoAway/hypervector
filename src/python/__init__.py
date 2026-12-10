@@ -9,6 +9,9 @@ from .loader import *
 
 __all__ = [
     "Index",
+    "NNDescentIndexOptions",
+    "IndexNNDescent",
+    "IndexNNDescentFlat",
     "IndexLSH",
     "LSHIndexOptions",
     "IndexPreTransform",

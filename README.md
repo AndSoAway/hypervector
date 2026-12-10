@@ -39,6 +39,7 @@ The following are entry points for documentation:
 - the [Collection Data Bundle API](docs/collection_bundle.md) documents the collection export / import / purge flow added for the UltraRAG user-exit scenario
 - [OPQ and LSH](docs/opq_lsh_integration.md) describes the new indexes, layout, C++/Python usage, and persistence.
 - [HNSW merge](docs/hnsw_merge.md) documents the hv-hnsw updates and preserved interfaces.
+- [NNDescent](docs/nndescent_migration.md) describes batch graph construction, search, and persistence.
 
 ## Authors
 

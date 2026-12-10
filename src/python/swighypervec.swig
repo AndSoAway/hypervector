@@ -11,6 +11,7 @@
 %{
 #include <Python.h>
 #include <index/index.h>
+#include <index/nndescent/index_nndescent.h>
 #include <index/lsh/index_lsh.h>
 #include <index/opq/opq_matrix.h>
 #include <index/flat/index_flat.h>
@@ -91,6 +92,22 @@ void index_train(hypervec::Index* index, PyObject* obj) {
   read_float32_matrix(obj, index->d, &data, &n, &d, &view);
   try {
     call_without_python_gil([&] { index->Train(n, data); });
+  } catch (...) {
+    PyBuffer_Release(&view);
+    throw;
+  }
+  PyBuffer_Release(&view);
+}
+
+void index_build_nndescent(hypervec::Index* index, PyObject* obj) {
+  auto* nnd = dynamic_cast<hypervec::IndexNNDescent*>(index);
+  if (!nnd) throw std::runtime_error("build is available for NNDescent; other indexes use train/add");
+  const float* data = nullptr;
+  hypervec::idx_t n = 0, d = 0;
+  Py_buffer view;
+  read_float32_matrix(obj, index->d, &data, &n, &d, &view);
+  try {
+    call_without_python_gil([&] { nnd->Build(n, data); });
   } catch (...) {
     PyBuffer_Release(&view);
     throw;
@@ -281,6 +298,7 @@ struct Index {
   bool is_trained;
   MetricType metric_type;
   virtual ~Index();
+  virtual void Reset();
 };
 
 struct LSHIndexOptions {
@@ -299,6 +317,25 @@ struct IndexLSH : Index {
 %nodefaultctor IndexPreTransform;
 struct IndexPreTransform : Index {};
 %clearnodefaultctor IndexPreTransform;
+
+struct NNDescentIndexOptions {
+  size_t max_degree;
+  size_t ef_search;
+  bool check_relative_distance;
+  size_t nn_descent_iterations;
+  size_t build_threads;
+  double nn_descent_convergence_threshold;
+  uint64_t random_seed;
+  float graph_prune_alpha;
+  size_t graph_min_in_degree;
+};
+%nodefaultctor IndexNNDescent;
+struct IndexNNDescent : Index {};
+%clearnodefaultctor IndexNNDescent;
+struct IndexNNDescentFlat : IndexNNDescent {
+  IndexNNDescentFlat(idx_t dimension, MetricType metric = kMetricL2,
+                     NNDescentIndexOptions options = {}, float metric_arg = 0.0f);
+};
 
 struct IndexFlatIP : Index {
   explicit IndexFlatIP(idx_t d);
@@ -608,6 +645,10 @@ struct BM25InvertedIndex {
     index_add($self, x);
   }
 
+  void build(PyObject* x) {
+    index_build_nndescent($self, x);
+  }
+
   PyObject* search(PyObject* x, hypervec::idx_t k) {
     return index_search_with_params($self, x, k, nullptr);
   }
@@ -615,6 +656,17 @@ struct BM25InvertedIndex {
   PyObject* search_with_params(PyObject* x, hypervec::idx_t k, PyObject* py_params) {
     if (!PyDict_Check(py_params)) {
       throw std::runtime_error("search_with_params: params must be a dict");
+    }
+    if (const auto* nnd = dynamic_cast<const hypervec::IndexNNDescent*>($self)) {
+      hypervec::SearchParametersNNDescent params;
+      params.ef_search = nnd->Options().ef_search;
+      params.check_relative_distance = nnd->Options().check_relative_distance;
+      PyObject* val = PyDict_GetItemString(py_params, "ef_search");
+      if (val) params.ef_search = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "check_relative_distance");
+      if (val) params.check_relative_distance = PyObject_IsTrue(val) != 0;
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
     }
     if (dynamic_cast<const hypervec::IndexLSH*>($self)) {
       hypervec::SearchParametersLSH params;

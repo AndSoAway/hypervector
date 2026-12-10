@@ -4448,3 +4448,24 @@ class IndexPreTransform(Index): ...
 def MakeOPQIndex(dimension: int, m: int, nbits: int, nlist: int,
                  iterations: int = 8, pq_iterations: int = 25) -> IndexPreTransform: ...
 make_opq_index = MakeOPQIndex
+
+
+class NNDescentIndexOptions:
+    max_degree: int
+    ef_search: int
+    check_relative_distance: bool
+    nn_descent_iterations: int
+    build_threads: int
+    nn_descent_convergence_threshold: float
+    random_seed: int
+    graph_prune_alpha: float
+    graph_min_in_degree: int
+    def __init__(self) -> None: ...
+
+class IndexNNDescent(Index):
+    def build(self, x: npt.NDArray[np.float32]) -> None: ...
+    def Reset(self) -> None: ...
+
+class IndexNNDescentFlat(IndexNNDescent):
+    def __init__(self, dimension: int, metric: int = kMetricL2,
+                 options: NNDescentIndexOptions = ..., metric_arg: float = 0.0) -> None: ...

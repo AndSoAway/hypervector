@@ -35,6 +35,7 @@
 #include <optional>
 
 namespace hypervec {
+std::unique_ptr<Index> ReadNNDescentBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadLSHBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadPreTransformBody(const Index&, IOReader*, int);
 
@@ -120,6 +121,12 @@ Index* ReadIndex(IOReader* f, int io_flags) {
 
   uint32_t h;
   READ1(h);
+
+  if (h == fourcc("INNf")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return ReadNNDescentBody(header, f).release();
+  }
 
   if (h == fourcc("ILSh") || h == fourcc("IPTr")) {
     IndexFlat header;

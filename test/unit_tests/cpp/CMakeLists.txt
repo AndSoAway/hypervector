@@ -6,6 +6,8 @@
 # HNSW-only test configuration
 
 set(HYPERVEC_TEST_SRC
+  test_index_nndescent.cpp
+  test_nn_descent_builder.cpp
   test_index_hnsw_correctness.cpp
   test_hnsw_graph_storage.cpp
   test_graph_storage.cpp

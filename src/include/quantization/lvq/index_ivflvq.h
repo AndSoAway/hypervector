@@ -24,14 +24,13 @@ struct IndexIVFLVQ : IndexIVF {
   void Train(idx_t n, const float* x) override;
   void EncodeVectors(idx_t n, const float* x, uint8_t* codes) const override;
   void AddWithIds(idx_t n, const float* x, const idx_t* xids) override;
-  void SearchPreassigned(idx_t n, const float* x, idx_t k,
-                         const idx_t* list_ids, const float* centroid_dis,
-                         float* distances, idx_t* labels, idx_t nprobe_actual,
-                         const IDSelector* sel) const override;
   void Reconstruct(idx_t key, float* recons) const override;
 
   uint32_t fourcc() const override;
   void write_body(IOWriter* f) const override;
+
+ protected:
+  InvertedListScannerPtr CreateInvertedListScanner() const override;
 };
 
 }  // namespace hypervec

@@ -12,6 +12,12 @@ project(hypervec VERSION 1.0.0)
 # =============================================================================
 
 set(HYPERVEC_SRC
+  quantization/quantizer.cpp
+  quantization/rabitq/rabitq_quantizer.cpp
+  quantization/rabitq/index_ivf_rabitq.cpp
+  quantization/pq/pq_quantizer_adapter.cpp
+  quantization/lvq/lvq_quantizer_adapter.cpp
+  index/ivf/inverted_list_scanner.cpp
   index/index.cpp
   index/ivf/index_ivf.cpp
   index/ivf/index_ivf_flat.cpp
@@ -64,6 +70,12 @@ set(HYPERVEC_SRC
 )
 
 set(HYPERVEC_HEADERS
+  include/quantization/quantizer.h
+  include/quantization/rabitq/rabitq_quantizer.h
+  include/quantization/rabitq/index_ivf_rabitq.h
+  include/quantization/pq/pq_quantizer_adapter.h
+  include/quantization/lvq/lvq_quantizer_adapter.h
+  include/index/ivf/inverted_list_scanner.h
   include/index/index.h
   include/index/ivf/index_ivf.h
   include/index/ivf/index_ivf_flat.h

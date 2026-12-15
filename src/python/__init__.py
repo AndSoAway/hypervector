@@ -22,6 +22,8 @@ __all__ = [
     "IndexHNSWFlat",
     "IndexHNSWLVQ",
     "IndexKDTree",
+    "DiskAnnIndexOptions",
+    "IndexDiskANNFlat",
     "IndexIVFFlat",
     "IndexIVFPQ",
     "IndexIVFRaBitQ",

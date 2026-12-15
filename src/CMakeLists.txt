@@ -12,14 +12,21 @@ project(hypervec VERSION 1.0.0)
 # =============================================================================
 
 set(HYPERVEC_SRC
+  index/graph/graph_searcher.cpp
+  index/graph/graph_storage.cpp
+  index/graph/graph_validation.cpp
+  index/graph/neighbor_pruner.cpp
+  index/graph/paged_graph_storage.cpp
+  index/graph/vamana_builder.cpp
+  index/diskann/diskann_searcher.cpp
+  index/diskann/diskann_storage.cpp
+  index/diskann/index_diskann.cpp
+  persistence/page_cache.cpp
+  persistence/random_access_io.cpp
   index/nndescent/index_nndescent.cpp
   index/graph/nn_descent_builder.cpp
-  index/graph/neighbor_pruner.cpp
   persistence/nndescent_io.cpp
   index/hnsw/hnsw_graph_storage.cpp
-  index/graph/graph_storage.cpp
-  index/graph/graph_searcher.cpp
-  index/graph/graph_validation.cpp
   persistence/opq_lsh_io.cpp
   index/lsh/index_lsh.cpp
   index/opq/opq_matrix.cpp
@@ -83,14 +90,21 @@ set(HYPERVEC_SRC
 )
 
 set(HYPERVEC_HEADERS
+  include/index/graph/graph_searcher.h
+  include/index/graph/graph_storage.h
+  include/index/graph/graph_validation.h
+  include/index/graph/neighbor_pruner.h
+  include/index/graph/paged_graph_storage.h
+  include/index/graph/vamana_builder.h
+  include/index/graph/visited_table.h
+  include/index/diskann/diskann_searcher.h
+  include/index/diskann/diskann_storage.h
+  include/index/diskann/index_diskann.h
+  include/persistence/page_cache.h
+  include/persistence/random_access_io.h
   include/index/nndescent/index_nndescent.h
   include/index/graph/nn_descent_builder.h
-  include/index/graph/neighbor_pruner.h
   include/index/hnsw/hnsw_graph_storage.h
-  include/index/graph/graph_storage.h
-  include/index/graph/graph_searcher.h
-  include/index/graph/graph_validation.h
-  include/index/graph/visited_table.h
   include/utils/structures/span.h
   include/index/lsh/index_lsh.h
   include/index/opq/opq_matrix.h

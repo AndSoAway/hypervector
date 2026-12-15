@@ -11,6 +11,7 @@
 %{
 #include <Python.h>
 #include <index/index.h>
+#include <index/diskann/index_diskann.h>
 #include <index/nndescent/index_nndescent.h>
 #include <index/lsh/index_lsh.h>
 #include <index/opq/opq_matrix.h>
@@ -353,6 +354,30 @@ struct IndexHNSWFlat : Index {
   IndexHNSWFlat(int d, int M, MetricType metric = kMetricL2);
 };
 
+struct DiskAnnIndexOptions {
+  DiskAnnIndexOptions();
+  size_t max_degree; size_t build_search_width; size_t candidate_pool_size;
+  float alpha; size_t build_passes; uint64_t random_seed;
+  size_t search_width; bool check_relative_distance;
+  size_t page_size; size_t cache_capacity_pages; std::string node_data_path;
+  size_t build_threads;
+};
+%nodefaultctor IndexDiskANN;
+struct IndexDiskANN : Index {};
+struct IndexDiskANNFlat : IndexDiskANN {
+  IndexDiskANNFlat(idx_t dimension, MetricType metric = kMetricL2,
+                   DiskAnnIndexOptions options = DiskAnnIndexOptions());
+};
+%extend IndexDiskANNFlat {
+  void build(PyObject* x) {
+    const float* data = nullptr;
+    hypervec::idx_t n = 0, d = 0; Py_buffer view;
+    read_float32_matrix(x, $self->d, &data, &n, &d, &view);
+    try { call_without_python_gil([&] { $self->Build(n, data); }); }
+    catch (...) { PyBuffer_Release(&view); throw; }
+    PyBuffer_Release(&view);
+  }
+}
 struct IndexKDTree : Index {
   int leaf_size;
   explicit IndexKDTree(idx_t d, MetricType metric = kMetricL2,

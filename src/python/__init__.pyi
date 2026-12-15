@@ -4427,6 +4427,24 @@ class Kmeans:
         self, x: npt.NDArray[np.float32]
     ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.int64]]: ...
 
+class DiskAnnIndexOptions:
+    max_degree: int
+    build_search_width: int
+    candidate_pool_size: int
+    alpha: float
+    build_passes: int
+    random_seed: int
+    search_width: int
+    check_relative_distance: bool
+    page_size: int
+    cache_capacity_pages: int
+    node_data_path: str
+    build_threads: int
+    def __init__(self) -> None: ...
+
+class IndexDiskANNFlat(Index):
+    def __init__(self, dimension: int, metric: int = ..., options: DiskAnnIndexOptions = ...) -> None: ...
+    def build(self, x: Any) -> None: ...
 
 # Migrated OPQ / random-hyperplane LSH indexes.
 class LSHIndexOptions:

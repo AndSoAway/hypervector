@@ -9,6 +9,7 @@
  */
 
 #include <quantization/rabitq/index_ivf_rabitq.h>
+#include <index/diskann/index_diskann.h>
 #include <cmath>
 #include <cstring>
 
@@ -126,6 +127,40 @@ Index* ReadIndex(IOReader* f, int io_flags) {
 
   uint32_t h;
   READ1(h);
+
+  if (h == fourcc("IDAf")) {
+    IndexFlatL2 header;
+    read_index_header(header, f);
+    HYPERVEC_THROW_IF_NOT(header.d > 0 && header.n_total >= 0 && header.is_trained && header.metric_type == kMetricL2);
+    HYPERVEC_THROW_IF_NOT(get_deserialization_loop_limit() == 0 || static_cast<size_t>(header.n_total) <= get_deserialization_loop_limit());
+    DiskAnnIndexOptions options;
+    READ1(options.max_degree); READ1(options.build_search_width);
+    READ1(options.candidate_pool_size); READ1(options.alpha);
+    READ1(options.build_passes); READ1(options.random_seed);
+    READ1(options.search_width); READ1(options.check_relative_distance);
+    READ1(options.page_size); READ1(options.cache_capacity_pages);
+    GraphId entry; READ1(entry);
+    auto idx = std::make_unique<IndexDiskANNFlat>(header.d, header.metric_type, options);
+    std::vector<uint8_t> codes, nodes;
+    READVECTOR(codes); READVECTOR(nodes);
+    HYPERVEC_THROW_IF_NOT(codes.size() == mul_no_overflow(static_cast<size_t>(header.n_total), idx->CodeStore().CodeSize(), "DiskANN codes"));
+    DiskAnnNodeLayout layout(static_cast<size_t>(header.n_total), header.d, options.max_degree, options.page_size);
+    HYPERVEC_THROW_IF_NOT(nodes.size() == layout.StorageSize());
+    for (size_t node = 0; node < static_cast<size_t>(header.n_total); ++node) {
+      const auto location = layout.Locate(static_cast<GraphId>(node));
+      const size_t offset = static_cast<size_t>(location.page_id) * layout.PageSize() + location.offset;
+      HYPERVEC_THROW_IF_NOT(std::memcmp(nodes.data()+offset, codes.data()+node*layout.VectorBytes(), layout.VectorBytes()) == 0);
+      for (size_t dim = 0; dim < static_cast<size_t>(header.d); ++dim) {
+        float value; std::memcpy(&value, nodes.data()+offset+dim*sizeof(float), sizeof(float));
+        HYPERVEC_THROW_IF_NOT(std::isfinite(value));
+      }
+    }
+    InMemoryCodeStore store(idx->CodeStore().CodeSize()); store.Append(header.n_total, codes.data());
+    std::shared_ptr<RandomAccessReader> reader;
+    if (header.n_total) reader = std::make_shared<VectorRandomAccessReader>(std::move(nodes));
+    idx->RestoreState(std::move(store), std::move(reader), entry);
+    return idx.release();
+  }
 
   if (h == fourcc("INNf")) {
     IndexFlat header;

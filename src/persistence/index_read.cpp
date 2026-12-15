@@ -41,6 +41,9 @@
 #include <optional>
 
 namespace hypervec {
+std::unique_ptr<Index> ReadNNDescentBody(const Index&, IOReader*);
+std::unique_ptr<Index> ReadLSHBody(const Index&, IOReader*);
+std::unique_ptr<Index> ReadPreTransformBody(const Index&, IOReader*, int);
 
 namespace {
 size_t deserialization_loop_limit_ = 0;
@@ -157,6 +160,19 @@ Index* ReadIndex(IOReader* f, int io_flags) {
     if (header.n_total) reader = std::make_shared<VectorRandomAccessReader>(std::move(nodes));
     idx->RestoreState(std::move(store), std::move(reader), entry);
     return idx.release();
+  }
+
+  if (h == fourcc("INNf")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return ReadNNDescentBody(header, f).release();
+  }
+
+  if (h == fourcc("ILSh") || h == fourcc("IPTr")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return (h == fourcc("ILSh") ? ReadLSHBody(header, f) :
+            ReadPreTransformBody(header, f, io_flags)).release();
   }
 
   if (h == fourcc("IHNf")) {

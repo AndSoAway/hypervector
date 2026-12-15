@@ -295,7 +295,7 @@ void IndexDiskANN::Search(idx_t n, const float* x, idx_t k, float* distances,
   // pin OpenMP to one thread, so nested teams cannot oversubscribe.
 #pragma omp parallel
   {
-    GraphVisitedTable visited(graph_->NodeCount(), false);
+    VisitedTable visited(graph_->NodeCount(), false);
 #pragma omp for schedule(dynamic)
     for (idx_t query = 0; query < n; ++query) {
       const std::vector<GraphSearchResult> results = searcher.Search(

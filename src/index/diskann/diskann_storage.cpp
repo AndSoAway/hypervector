@@ -191,7 +191,7 @@ DiskAnnVectorView PagedVectorStorage::Vector(GraphId node) const {
       "PagedVectorStorage: vector storage is not aligned");
   const float* vector = reinterpret_cast<const float*>(bytes);
   std::shared_ptr<const void> owner = page;
-  return DiskAnnVectorView(std::span<const float>(vector, layout_.Dimension()),
+  return DiskAnnVectorView(Span<const float>(vector, layout_.Dimension()),
                            std::move(owner));
 }
 

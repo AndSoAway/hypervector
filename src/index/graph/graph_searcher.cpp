@@ -129,7 +129,7 @@ class CandidateQueue {
 
 void ValidateSearchRequest(const GraphStorage& graph,
                            const GraphSearchOptions& options,
-                           const GraphVisitedTable* visited) {
+                           const VisitedTable* visited) {
   HYPERVEC_THROW_IF_NOT_MSG(options.ef_search > 0,
                             "GraphSearcher: ef_search must be positive");
   HYPERVEC_THROW_IF_NOT_MSG(visited != nullptr,
@@ -160,8 +160,8 @@ void GraphSearchStats::Combine(const GraphSearchStats& other) noexcept {
 }
 
 std::vector<GraphSearchResult> GraphSearcher::Search(
-    DistanceComputer& distance, std::span<const GraphId> entry_points,
-    const GraphSearchOptions& options, GraphVisitedTable* visited,
+    DistanceComputer& distance, Span<const GraphId> entry_points,
+    const GraphSearchOptions& options, VisitedTable* visited,
     GraphSearchStats* stats) const {
   ValidateSearchRequest(graph_, options, visited);
   for (GraphId entry : entry_points) {
@@ -181,8 +181,8 @@ std::vector<GraphSearchResult> GraphSearcher::Search(
 }
 
 std::vector<GraphSearchResult> GraphSearcher::Search(
-    DistanceComputer& distance, std::span<const GraphSearchSeed> seeds,
-    const GraphSearchOptions& options, GraphVisitedTable* visited,
+    DistanceComputer& distance, Span<const GraphSearchSeed> seeds,
+    const GraphSearchOptions& options, VisitedTable* visited,
     GraphSearchStats* stats) const {
   ValidateSearchRequest(graph_, options, visited);
   for (const GraphSearchSeed& seed : seeds) {
@@ -202,9 +202,9 @@ std::vector<GraphSearchResult> GraphSearcher::Search(
 }
 
 std::vector<GraphSearchResult> GraphSearcher::SearchPrepared(
-    DistanceComputer& distance, std::span<const GraphSearchSeed> seeds,
+    DistanceComputer& distance, Span<const GraphSearchSeed> seeds,
     size_t seed_distance_computations, const GraphSearchOptions& options,
-    GraphVisitedTable* visited, GraphSearchStats* stats) const {
+    VisitedTable* visited, GraphSearchStats* stats) const {
   GraphSearchStats local_stats;
   local_stats.queries = 1;
   local_stats.distance_computations = seed_distance_computations;

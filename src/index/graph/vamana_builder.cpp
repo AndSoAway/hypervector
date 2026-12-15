@@ -63,7 +63,7 @@ class NodeQueryDistanceComputer final : public DistanceComputer {
   GraphId query_;
 };
 
-bool Contains(std::span<const GraphId> neighbors, GraphId candidate) {
+bool Contains(Span<const GraphId> neighbors, GraphId candidate) {
   return std::find(neighbors.begin(), neighbors.end(), candidate) !=
          neighbors.end();
 }
@@ -79,8 +79,8 @@ std::vector<GraphId> NeighborIds(const NeighborList& neighbors) {
 
 NeighborList CollectCandidates(
     const MutableBoundedGraph& graph, GraphId source,
-    std::span<const GraphSearchResult> search_results,
-    NodeQueryDistanceComputer& query_distance, GraphVisitedTable* pooled,
+    Span<const GraphSearchResult> search_results,
+    NodeQueryDistanceComputer& query_distance, VisitedTable* pooled,
     size_t candidate_pool_size, VamanaBuildStats* stats) {
   NeighborList candidates;
   const GraphNeighborList previous = graph.Neighbors(source);
@@ -178,7 +178,7 @@ Reachability FindReachable(const GraphStorage& graph, GraphId entry_point) {
 }
 
 bool HasRepairCapacity(const MutableBoundedGraph& graph, GraphId source,
-                       size_t max_degree, std::span<const GraphId> parent) {
+                       size_t max_degree, Span<const GraphId> parent) {
   const GraphNeighborList neighbors = graph.Neighbors(source);
   if (neighbors.size() < max_degree) {
     return true;
@@ -189,7 +189,7 @@ bool HasRepairCapacity(const MutableBoundedGraph& graph, GraphId source,
 }
 
 GraphId SelectReplacement(const MutableBoundedGraph& graph, GraphId source,
-                          std::span<const GraphId> parent,
+                          Span<const GraphId> parent,
                           DistanceComputer& distance, VamanaBuildStats* stats) {
   GraphId replacement = kInvalidGraphId;
   float farthest = -(std::numeric_limits<float>::infinity)();
@@ -215,7 +215,7 @@ void RepairConnectivity(MutableBoundedGraph* graph, GraphId entry_point,
   Reachability reachability = FindReachable(*graph, entry_point);
   size_t next_unreachable = 0;
   const GraphSearcher searcher(*graph);
-  GraphVisitedTable searched(graph->NodeCount(), false);
+  VisitedTable searched(graph->NodeCount(), false);
   while (reachability.count < graph->NodeCount()) {
     while (reachability.reachable[next_unreachable]) {
       ++next_unreachable;
@@ -364,8 +364,8 @@ MutableBoundedGraph VamanaBuilder::Build(
 
   const size_t degree = std::min(options_.max_degree, node_count - 1);
   const GraphSearcher searcher(graph);
-  GraphVisitedTable searched(node_count, false);
-  GraphVisitedTable pooled(node_count, false);
+  VisitedTable searched(node_count, false);
+  VisitedTable pooled(node_count, false);
   std::vector<GraphId> order(node_count);
   for (size_t node = 0; node < node_count; ++node) {
     order[node] = static_cast<GraphId>(node);
@@ -375,8 +375,8 @@ MutableBoundedGraph VamanaBuilder::Build(
 
   const size_t workers = std::min(options_.build_threads, node_count);
   std::vector<std::unique_ptr<DistanceComputer>> distances;
-  std::vector<std::unique_ptr<GraphVisitedTable>> worker_searched;
-  std::vector<std::unique_ptr<GraphVisitedTable>> worker_pooled;
+  std::vector<std::unique_ptr<VisitedTable>> worker_searched;
+  std::vector<std::unique_ptr<VisitedTable>> worker_pooled;
   std::vector<VamanaBuildStats> worker_stats(workers);
   if (workers > 1) {
     HYPERVEC_THROW_IF_NOT_MSG(
@@ -388,9 +388,9 @@ MutableBoundedGraph VamanaBuilder::Build(
           distances.back() != nullptr,
           "VamanaBuilder: distance factory returned null");
       worker_searched.push_back(
-          std::make_unique<GraphVisitedTable>(node_count, false));
+          std::make_unique<VisitedTable>(node_count, false));
       worker_pooled.push_back(
-          std::make_unique<GraphVisitedTable>(node_count, false));
+          std::make_unique<VisitedTable>(node_count, false));
     }
   }
 
@@ -411,8 +411,8 @@ MutableBoundedGraph VamanaBuilder::Build(
           begin < bootstrap ? std::min(end, bootstrap) : begin;
       const auto propose = [&](size_t position,
                                DistanceComputer& worker_distance,
-                               GraphVisitedTable* worker_visited,
-                               GraphVisitedTable* worker_pool,
+                               VisitedTable* worker_visited,
+                               VisitedTable* worker_pool,
                                VamanaBuildStats* partial) {
         const GraphId node = order[position];
         NodeQueryDistanceComputer query_distance(worker_distance, node);

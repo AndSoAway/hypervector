@@ -44,6 +44,7 @@ IndexHNSWLVQ::IndexHNSWLVQ(int d, int nlocal, int nbits, int M_hnsw,
   storage = new IndexLVQ(d, nlocal, nbits, kMetricL2);
   raw_storage = new IndexFlatL2(d);
   own_fields = true;
+  build_threads = 1;
   is_trained = false;
 }
 
@@ -61,44 +62,14 @@ void IndexHNSWLVQ::Train(idx_t n, const float* x) {
 }
 
 void IndexHNSWLVQ::Add(idx_t n, const float* x) {
+  HYPERVEC_THROW_IF_NOT_MSG(storage != nullptr,
+                            "IndexHNSWLVQ::Add: storage is null");
   HYPERVEC_THROW_IF_NOT_MSG(
     raw_storage != nullptr,
     "IndexHNSWLVQ::Add: index is frozen or deserialized");
   HYPERVEC_THROW_IF_NOT_MSG(is_trained,
                             "IndexHNSWLVQ::Add: call Train before Add");
-  if (n == 0) {
-    return;
-  }
-
-  raw_storage->Add(n, x);
-  storage->Add(n, x);
-  HYPERVEC_THROW_IF_NOT(raw_storage->n_total == storage->n_total);
-
-  const idx_t n0 = n_total;
-  n_total = storage->n_total;
-
-  if (hnsw.ef_construction == 0) {
-    hnsw.ef_construction = 40;
-  }
-  hnsw.PrepareLevelTab(n_total, false);
-
-  DistanceComputer* dis = StorageDistanceComputer(raw_storage);
-  std::vector<omp_lock_t> locks(static_cast<size_t>(n_total) + 1);
-  for (idx_t i = 0; i <= n_total; ++i) {
-    omp_init_lock(&locks[i]);
-  }
-
-  VisitedTable vt(static_cast<size_t>(n_total));
-  for (idx_t i = n0; i < n_total; ++i) {
-    const int pt_level = hnsw.levels[i] - 1;
-    dis->SetQuery(x + (i - n0) * d);
-    hnsw.AddWithLocks(*dis, pt_level, static_cast<int>(i), locks, vt, false);
-  }
-
-  for (idx_t i = 0; i <= n_total; ++i) {
-    omp_destroy_lock(&locks[i]);
-  }
-  delete dis;
+  AddImpl(n, x, raw_storage, raw_storage);
 }
 
 void IndexHNSWLVQ::Reset() {
@@ -110,6 +81,10 @@ void IndexHNSWLVQ::Reset() {
     raw_storage->Reset();
   }
   n_total = 0;
+}
+
+void IndexHNSWLVQ::PermuteEntries(const idx_t* perm) {
+  PermuteEntriesImpl(perm, raw_storage);
 }
 
 void IndexHNSWLVQ::Freeze() {

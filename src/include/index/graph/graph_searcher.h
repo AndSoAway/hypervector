@@ -13,7 +13,7 @@
 #include <utils/distances/distance_computer.h>
 
 #include <cstddef>
-#include <span>
+#include <utils/structures/span.h>
 #include <vector>
 
 namespace hypervec {
@@ -78,8 +78,8 @@ class GraphSearcher {
   explicit GraphSearcher(const GraphStorage& graph) : graph_(graph) {}
 
   std::vector<GraphSearchResult> Search(
-      DistanceComputer& distance, std::span<const GraphId> entry_points,
-      const GraphSearchOptions& options, GraphVisitedTable* visited,
+      DistanceComputer& distance, Span<const GraphId> entry_points,
+      const GraphSearchOptions& options, VisitedTable* visited,
       GraphSearchStats* stats = nullptr) const;
 
   /** Search from entry points with caller-computed distances.
@@ -89,15 +89,15 @@ class GraphSearcher {
    * seed is used.
    */
   std::vector<GraphSearchResult> Search(
-      DistanceComputer& distance, std::span<const GraphSearchSeed> seeds,
-      const GraphSearchOptions& options, GraphVisitedTable* visited,
+      DistanceComputer& distance, Span<const GraphSearchSeed> seeds,
+      const GraphSearchOptions& options, VisitedTable* visited,
       GraphSearchStats* stats = nullptr) const;
 
  private:
   std::vector<GraphSearchResult> SearchPrepared(
-      DistanceComputer& distance, std::span<const GraphSearchSeed> seeds,
+      DistanceComputer& distance, Span<const GraphSearchSeed> seeds,
       size_t seed_distance_computations, const GraphSearchOptions& options,
-      GraphVisitedTable* visited, GraphSearchStats* stats) const;
+      VisitedTable* visited, GraphSearchStats* stats) const;
 
   const GraphStorage& graph_;
 };

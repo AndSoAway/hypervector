@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <span>
+#include <utils/structures/span.h>
 #include <utility>
 #include <vector>
 
@@ -20,7 +20,7 @@ namespace hypervec {
 /** Internal node identifier shared by in-memory graph implementations. */
 using GraphId = int32_t;
 constexpr GraphId kInvalidGraphId = -1;
-using GraphNeighborView = std::span<const GraphId>;
+using GraphNeighborView = Span<const GraphId>;
 
 /** Neighbor view with an optional lease on its backing storage.
  *

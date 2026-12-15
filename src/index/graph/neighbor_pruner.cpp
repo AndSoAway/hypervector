@@ -38,7 +38,7 @@ void GraphPruneStats::Combine(const GraphPruneStats& other) noexcept {
 }
 
 std::vector<NeighborCandidate> HnswHeuristicPruner::Prune(
-    std::span<const NeighborCandidate> candidates, size_t max_neighbors,
+    Span<const NeighborCandidate> candidates, size_t max_neighbors,
     DistanceComputer& distance, GraphPruneStats* stats) const {
   HYPERVEC_THROW_IF_NOT_MSG(
       max_neighbors > 0, "HnswHeuristicPruner: max_neighbors must be positive");
@@ -113,7 +113,7 @@ VamanaRobustPruner::VamanaRobustPruner(float alpha) : alpha_(alpha) {
 }
 
 std::vector<NeighborCandidate> VamanaRobustPruner::Prune(
-    std::span<const NeighborCandidate> candidates, size_t max_neighbors,
+    Span<const NeighborCandidate> candidates, size_t max_neighbors,
     DistanceComputer& distance, GraphPruneStats* stats) const {
   HYPERVEC_THROW_IF_NOT_MSG(
       max_neighbors > 0, "VamanaRobustPruner: max_neighbors must be positive");

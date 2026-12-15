@@ -18,12 +18,20 @@ set(HYPERVEC_SRC
   index/graph/neighbor_pruner.cpp
   index/graph/paged_graph_storage.cpp
   index/graph/vamana_builder.cpp
-  index/graph/visited_table.cpp
   index/diskann/diskann_searcher.cpp
   index/diskann/diskann_storage.cpp
   index/diskann/index_diskann.cpp
   persistence/page_cache.cpp
   persistence/random_access_io.cpp
+  index/nndescent/index_nndescent.cpp
+  index/graph/nn_descent_builder.cpp
+  persistence/nndescent_io.cpp
+  index/hnsw/hnsw_graph_storage.cpp
+  persistence/opq_lsh_io.cpp
+  index/lsh/index_lsh.cpp
+  index/opq/opq_matrix.cpp
+  index/opq/vector_transform.cpp
+  index/pretransform/index_pre_transform.cpp
   quantization/quantizer.cpp
   quantization/rabitq/rabitq_quantizer.cpp
   quantization/rabitq/index_ivf_rabitq.cpp
@@ -94,6 +102,14 @@ set(HYPERVEC_HEADERS
   include/index/diskann/index_diskann.h
   include/persistence/page_cache.h
   include/persistence/random_access_io.h
+  include/index/nndescent/index_nndescent.h
+  include/index/graph/nn_descent_builder.h
+  include/index/hnsw/hnsw_graph_storage.h
+  include/utils/structures/span.h
+  include/index/lsh/index_lsh.h
+  include/index/opq/opq_matrix.h
+  include/index/opq/vector_transform.h
+  include/index/pretransform/index_pre_transform.h
   include/quantization/quantizer.h
   include/quantization/rabitq/rabitq_quantizer.h
   include/quantization/rabitq/index_ivf_rabitq.h

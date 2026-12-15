@@ -107,12 +107,12 @@ DiskAnnSearcher::DiskAnnSearcher(const GraphStorage& graph,
 std::vector<GraphSearchResult> DiskAnnSearcher::Search(
     const float* query, size_t result_count,
     const DiskAnnSearchOptions& options, DiskAnnSearchStats* stats) const {
-  GraphVisitedTable visited(graph_.NodeCount());
+  VisitedTable visited(graph_.NodeCount());
   return Search(query, result_count, visited, options, stats);
 }
 
 std::vector<GraphSearchResult> DiskAnnSearcher::Search(
-    const float* query, size_t result_count, GraphVisitedTable& visited,
+    const float* query, size_t result_count, VisitedTable& visited,
     const DiskAnnSearchOptions& options, DiskAnnSearchStats* stats) const {
   HYPERVEC_THROW_IF_NOT_MSG(query != nullptr,
                             "DiskAnnSearcher::Search: query must not be null");

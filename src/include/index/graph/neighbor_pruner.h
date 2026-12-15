@@ -12,7 +12,7 @@
 #include <utils/distances/distance_computer.h>
 
 #include <cstddef>
-#include <span>
+#include <utils/structures/span.h>
 #include <vector>
 
 namespace hypervec {
@@ -38,7 +38,7 @@ class NeighborPruner {
   virtual ~NeighborPruner() = default;
 
   virtual std::vector<NeighborCandidate> Prune(
-      std::span<const NeighborCandidate> candidates, size_t max_neighbors,
+      Span<const NeighborCandidate> candidates, size_t max_neighbors,
       DistanceComputer& distance, GraphPruneStats* stats = nullptr) const = 0;
 };
 
@@ -53,7 +53,7 @@ class HnswHeuristicPruner final : public NeighborPruner {
       : fill_to_capacity_(fill_to_capacity) {}
 
   std::vector<NeighborCandidate> Prune(
-      std::span<const NeighborCandidate> candidates, size_t max_neighbors,
+      Span<const NeighborCandidate> candidates, size_t max_neighbors,
       DistanceComputer& distance,
       GraphPruneStats* stats = nullptr) const override;
 
@@ -72,7 +72,7 @@ class VamanaRobustPruner final : public NeighborPruner {
   explicit VamanaRobustPruner(float alpha);
 
   std::vector<NeighborCandidate> Prune(
-      std::span<const NeighborCandidate> candidates, size_t max_neighbors,
+      Span<const NeighborCandidate> candidates, size_t max_neighbors,
       DistanceComputer& distance,
       GraphPruneStats* stats = nullptr) const override;
 

@@ -58,7 +58,7 @@ class DiskAnnSearcher {
    *  sequential queries on one thread. Never share one table across threads.
    */
   std::vector<GraphSearchResult> Search(
-      const float* query, size_t result_count, GraphVisitedTable& visited,
+      const float* query, size_t result_count, VisitedTable& visited,
       const DiskAnnSearchOptions& options = {},
       DiskAnnSearchStats* stats = nullptr) const;
 

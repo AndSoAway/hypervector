@@ -19,13 +19,13 @@
 
 namespace hypervec {
 
-HYPERVEC_API extern size_t graph_visited_table_hashset_threshold;
+HYPERVEC_API extern size_t visited_table_hashset_threshold;
 
 /** Reusable visited-node state shared by graph search algorithms. */
-class GraphVisitedTable {
+class VisitedTable {
  public:
   /** Selects a vector or hash set automatically unless explicitly provided. */
-  explicit GraphVisitedTable(size_t size,
+  explicit VisitedTable(size_t size,
                         std::optional<bool> use_hashset = std::nullopt);
 
   // Intended for int32 graph IDs and sparse traversals of very large graphs.

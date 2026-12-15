@@ -14,7 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <span>
+#include <utils/structures/span.h>
 #include <string>
 #include <utility>
 
@@ -66,10 +66,10 @@ class DiskAnnNodeLayout {
 /** Float vector view that pins its page while the view is in use. */
 class DiskAnnVectorView {
  public:
-  using const_iterator = std::span<const float>::iterator;
+  using const_iterator = Span<const float>::iterator;
 
   DiskAnnVectorView() noexcept = default;
-  DiskAnnVectorView(std::span<const float> vector,
+  DiskAnnVectorView(Span<const float> vector,
                     std::shared_ptr<const void> owner) noexcept
       : vector_(vector), owner_(std::move(owner)) {}
 
@@ -81,10 +81,10 @@ class DiskAnnVectorView {
     return vector_[index];
   }
 
-  operator std::span<const float>() const noexcept { return vector_; }
+  operator Span<const float>() const noexcept { return vector_; }
 
  private:
-  std::span<const float> vector_;
+  Span<const float> vector_;
   std::shared_ptr<const void> owner_;
 };
 

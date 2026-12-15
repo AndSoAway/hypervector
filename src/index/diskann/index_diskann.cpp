@@ -8,13 +8,13 @@
 
 #include <index/diskann/index_diskann.h>
 #include <index/graph/graph_validation.h>
-#include <index/vamana/index_vamana.h>
 #include <persistence/io.h>
 #include <persistence/io_macros.h>
 #include <utils/log/assert.h>
 
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -31,22 +31,80 @@ size_t QuantizerCodeSize(const std::unique_ptr<Quantizer>& quantizer) {
   return quantizer->CodeSize();
 }
 
-VamanaIndexOptions GraphBuildOptions(const DiskAnnIndexOptions& options) {
-  VamanaIndexOptions graph_options;
+VamanaBuildOptions GraphBuildOptions(const DiskAnnIndexOptions& options) {
+  VamanaBuildOptions graph_options;
   graph_options.max_degree = options.max_degree;
-  graph_options.build_search_width = options.build_search_width;
+  graph_options.search_width = options.build_search_width;
   graph_options.candidate_pool_size = options.candidate_pool_size;
   graph_options.alpha = options.alpha;
   graph_options.build_passes = options.build_passes;
   graph_options.build_threads = options.build_threads;
   graph_options.random_seed = options.random_seed;
-  graph_options.search_width = options.search_width;
-  graph_options.check_relative_distance = options.check_relative_distance;
   return graph_options;
 }
 
 std::unique_ptr<Quantizer> MakeFlat(idx_t dimension, MetricType metric) {
   return std::make_unique<FlatQuantizer>(dimension, metric);
+}
+
+GraphId SelectNavigationPoint(idx_t count, idx_t dimension, const float* data,
+                              DistanceComputer* distance) {
+  std::vector<double> sums(static_cast<size_t>(dimension), 0.0);
+  for (idx_t node = 0; node < count; ++node) {
+    for (idx_t component = 0; component < dimension; ++component) {
+      sums[static_cast<size_t>(component)] +=
+          data[static_cast<size_t>(node) * static_cast<size_t>(dimension) +
+               static_cast<size_t>(component)];
+    }
+  }
+  std::vector<float> centroid(static_cast<size_t>(dimension));
+  for (idx_t component = 0; component < dimension; ++component) {
+    centroid[static_cast<size_t>(component)] = static_cast<float>(
+        sums[static_cast<size_t>(component)] / static_cast<double>(count));
+  }
+
+  distance->SetQuery(centroid.data());
+  GraphId best = kInvalidGraphId;
+  float best_distance = (std::numeric_limits<float>::infinity)();
+  for (idx_t node = 0; node < count; ++node) {
+    const float candidate_distance = (*distance)(node);
+    HYPERVEC_THROW_IF_NOT_MSG(
+        !std::isnan(candidate_distance),
+        "IndexDiskANN::Build: navigation distance returned NaN");
+    if (best == kInvalidGraphId || candidate_distance < best_distance ||
+        (candidate_distance == best_distance && node < best)) {
+      best = static_cast<GraphId>(node);
+      best_distance = candidate_distance;
+    }
+  }
+  return best;
+}
+
+struct DiskAnnBuildGraph {
+  FixedDegreeGraph graph;
+  GraphId entry_point;
+  VamanaBuildStats stats;
+};
+
+DiskAnnBuildGraph BuildGraph(idx_t n, idx_t dimension, const float* x,
+                            const DiskAnnIndexOptions& options) {
+  FlatQuantizer quantizer(dimension, kMetricL2);
+  const size_t code_bytes = mul_no_overflow(static_cast<size_t>(n),
+      quantizer.CodeSize(), "IndexDiskANN graph codes");
+  std::vector<uint8_t> encoded(code_bytes);
+  quantizer.Encode(n, x, encoded.data());
+  EncodedVectorView codes(encoded.data(), n, quantizer.CodeSize());
+  auto distance = quantizer.CreateDistanceComputer(codes);
+  const GraphId entry = SelectNavigationPoint(n, dimension, x, distance.get());
+  VamanaBuildStats stats;
+  const VamanaBuilder builder(GraphBuildOptions(options));
+  FixedDegreeGraph graph(builder.Build(*distance, static_cast<size_t>(n), entry,
+      &stats, [&] { return quantizer.CreateDistanceComputer(codes); }));
+  const auto report = ValidateGraph(graph, entry);
+  HYPERVEC_THROW_IF_NOT_MSG(report.IsStructurallyValid() &&
+      report.reachable_nodes == static_cast<size_t>(n),
+      "IndexDiskANN::Build: final graph is invalid or unreachable");
+  return {std::move(graph), entry, stats};
 }
 
 }  // namespace
@@ -73,8 +131,7 @@ IndexDiskANN::IndexDiskANN(std::unique_ptr<Quantizer> quantizer,
       0, static_cast<size_t>(quantizer_->Dimension()), options_.max_degree,
       options_.page_size);
   (void)validated_layout;
-  const IndexVamanaFlat validated_builder(quantizer_->Dimension(), kMetricL2,
-                                          GraphBuildOptions(options_));
+  const VamanaBuilder validated_builder(GraphBuildOptions(options_));
   (void)validated_builder;
 
   d = static_cast<int>(quantizer_->Dimension());
@@ -122,8 +179,7 @@ void IndexDiskANN::BuildImpl(idx_t n, const float* x,
       n <= kMaxNodeCount,
       "IndexDiskANN::Build: vector count exceeds GraphId capacity");
 
-  IndexVamanaFlat scaffold(d, kMetricL2, GraphBuildOptions(options_));
-  scaffold.Build(n, x);
+  auto scaffold = BuildGraph(n, d, x, options_);
   if (!quantizer_->IsTrained()) {
     Train(n, x);
   }
@@ -144,11 +200,11 @@ void IndexDiskANN::BuildImpl(idx_t n, const float* x,
   std::shared_ptr<RandomAccessReader> staged_reader;
   if (filename == nullptr) {
     VectorIOWriter writer;
-    WriteDiskAnnNodes(staged_layout, x, scaffold.Graph(), &writer);
+    WriteDiskAnnNodes(staged_layout, x, scaffold.graph, &writer);
     staged_reader =
         std::make_shared<VectorRandomAccessReader>(std::move(writer.data));
   } else {
-    WriteDiskAnnNodesToFile(staged_layout, x, scaffold.Graph(), *filename);
+    WriteDiskAnnNodesToFile(staged_layout, x, scaffold.graph, *filename);
     staged_reader = std::make_shared<FileRandomAccessReader>(*filename);
   }
   auto staged_cache = std::make_shared<PageCache>(
@@ -160,7 +216,7 @@ void IndexDiskANN::BuildImpl(idx_t n, const float* x,
       std::make_unique<PagedVectorStorage>(staged_cache, staged_layout);
   const DiskAnnSearcher validated_searcher(*staged_graph, *staged_vectors,
                                            *quantizer_, staged_codes.View(),
-                                           scaffold.EntryPoint());
+                                           scaffold.entry_point);
   (void)validated_searcher;
 
   code_store_ = std::move(staged_codes);
@@ -169,8 +225,8 @@ void IndexDiskANN::BuildImpl(idx_t n, const float* x,
   graph_ = std::move(staged_graph);
   raw_vectors_ = std::move(staged_vectors);
   layout_ = staged_layout;
-  entry_point_ = scaffold.EntryPoint();
-  build_stats_ = scaffold.BuildStats();
+  entry_point_ = scaffold.entry_point;
+  build_stats_ = scaffold.stats;
   n_total = n;
   ValidateAlignedState();
 }
@@ -234,7 +290,7 @@ void IndexDiskANN::Search(idx_t n, const float* x, idx_t k, float* distances,
   const IDSelector* selector = params == nullptr ? nullptr : params->sel;
   const DiskAnnSearcher searcher(*graph_, *raw_vectors_, *quantizer_,
                                  code_store_.View(), entry_point_);
-  // Mirror IndexVamana: a vector-mode visited-table slot per OpenMP thread
+  // Reuse a vector-mode visited-table slot per OpenMP thread
   // with epoch reuse replaces a per-query table; SearchConcurrent workers
   // pin OpenMP to one thread, so nested teams cannot oversubscribe.
 #pragma omp parallel

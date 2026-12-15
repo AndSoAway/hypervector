@@ -22,7 +22,6 @@ set(HYPERVEC_SRC
   index/diskann/diskann_searcher.cpp
   index/diskann/diskann_storage.cpp
   index/diskann/index_diskann.cpp
-  index/vamana/index_vamana.cpp
   persistence/page_cache.cpp
   persistence/random_access_io.cpp
   quantization/quantizer.cpp
@@ -93,7 +92,6 @@ set(HYPERVEC_HEADERS
   include/index/diskann/diskann_searcher.h
   include/index/diskann/diskann_storage.h
   include/index/diskann/index_diskann.h
-  include/index/vamana/index_vamana.h
   include/persistence/page_cache.h
   include/persistence/random_access_io.h
   include/quantization/quantizer.h

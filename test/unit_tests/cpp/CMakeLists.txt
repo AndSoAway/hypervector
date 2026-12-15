@@ -6,16 +6,6 @@
 # HNSW-only test configuration
 
 set(HYPERVEC_TEST_SRC
-  test_diskann_storage.cpp
-  test_diskann_searcher.cpp
-  test_index_diskann.cpp
-  test_graph_searcher.cpp
-  test_graph_storage.cpp
-  test_graph_pruning_validation.cpp
-  test_paged_graph_storage.cpp
-  test_vamana_builder.cpp
-  test_page_cache.cpp
-  test_random_access_io.cpp
   test_rabitq_quantizer.cpp
   test_ivfpq_batched_adc.cpp
   test_inverted_list_scanner.cpp

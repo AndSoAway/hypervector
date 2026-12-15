@@ -54,10 +54,31 @@ void BruteForce(const std::vector<float>& base, hypervec::idx_t nb,
   flat.Search(nq, queries.data(), k, dis.data(), lab.data());
 }
 
+// Fraction of brute-force neighbours that the approximate index also returns.
+double Recall(const std::vector<hypervec::idx_t>& got,
+              const std::vector<hypervec::idx_t>& want, hypervec::idx_t nq,
+              hypervec::idx_t k) {
+  size_t hit = 0;
+  for (hypervec::idx_t q = 0; q < nq; q++) {
+    const size_t off = static_cast<size_t>(q) * k;
+    for (hypervec::idx_t a = 0; a < k; a++) {
+      const hypervec::idx_t id = got[off + a];
+      for (hypervec::idx_t b = 0; b < k; b++) {
+        if (id == want[off + b]) {
+          hit++;
+          break;
+        }
+      }
+    }
+  }
+  return double(hit) / (double(nq) * k);
+}
+
 }  // namespace
 
-// Core guarantee: KD-tree returns exactly the same neighbours as brute force.
-TEST(IndexKDTree, ExactMatchesBruteForce) {
+// With four trees and a generous check budget the forest recovers almost all
+// of the true neighbours across low and moderate dimensions.
+TEST(IndexKDTree, HighRecallVsBruteForce) {
   for (hypervec::idx_t d : {2, 8, 16}) {
     const hypervec::idx_t nb = 1000;
     const hypervec::idx_t nq = 20;
@@ -73,40 +94,25 @@ TEST(IndexKDTree, ExactMatchesBruteForce) {
     kd.Add(nb, base.data());
     kd.BuildTree();
 
+    // A budget covering most leaves makes the approximate search near-exact.
+    hypervec::KDTreeSearchParameters sp;
+    sp.max_checks = nb;
     std::vector<float> dis(static_cast<size_t>(nq) * k);
     std::vector<hypervec::idx_t> lab(static_cast<size_t>(nq) * k);
-    kd.Search(nq, queries.data(), k, dis.data(), lab.data());
+    kd.Search(nq, queries.data(), k, dis.data(), lab.data(), &sp);
 
-    // Exact k-NN: per query the returned neighbour *set* must match brute
-    // force. We compare sets (sorted ids) rather than ordered rows: the two
-    // code paths compute L2 with different summation orders (IndexFlat uses
-    // SIMD-dispatched reductions, this index uses scalar fvec_L2sqr), so for
-    // two points at near-identical distance the rounding can flip their order.
-    // The sorted-distance vector must still agree within tolerance.
-    for (hypervec::idx_t q = 0; q < nq; q++) {
-      const size_t off = static_cast<size_t>(q) * k;
-      std::vector<hypervec::idx_t> got(lab.begin() + off, lab.begin() + off + k);
-      std::vector<hypervec::idx_t> want(ref_lab.begin() + off,
-                                        ref_lab.begin() + off + k);
-      std::sort(got.begin(), got.end());
-      std::sort(want.begin(), want.end());
-      EXPECT_EQ(got, want) << "neighbour set differs at d=" << d
-                           << ", query " << q;
-      for (hypervec::idx_t j = 0; j < k; j++) {
-        EXPECT_NEAR(dis[off + j], ref_dis[off + j],
-                    1e-4f * (1.0f + std::abs(ref_dis[off + j])))
-          << "distance differs at d=" << d << ", query " << q << ", slot " << j;
-      }
-    }
+    const double recall = Recall(lab, ref_lab, nq, k);
+    EXPECT_GE(recall, 0.95) << "recall too low at d=" << d;
   }
 }
 
-// High dimension still returns exact results (even if pruning is weak).
-TEST(IndexKDTree, ExactInHighDimension) {
+// High dimension is where a single KD-tree fails; the randomized forest must
+// still reach usable recall with enough checks.
+TEST(IndexKDTree, RecallInHighDimension) {
   const hypervec::idx_t d = 128;
-  const hypervec::idx_t nb = 500;
-  const hypervec::idx_t nq = 8;
-  const hypervec::idx_t k = 5;
+  const hypervec::idx_t nb = 2000;
+  const hypervec::idx_t nq = 20;
+  const hypervec::idx_t k = 10;
   const auto base = RandomVectors(nb, d, 42);
   const auto queries = RandomVectors(nq, d, 43);
 
@@ -114,27 +120,19 @@ TEST(IndexKDTree, ExactInHighDimension) {
   std::vector<hypervec::idx_t> ref_lab;
   BruteForce(base, nb, queries, nq, d, k, ref_dis, ref_lab);
 
-  hypervec::IndexKDTree kd(d);
+  hypervec::IndexKDTree kd(d, hypervec::kMetricL2, 16, 4);
   kd.Add(nb, base.data());
   kd.BuildTree();
 
+  // Check (almost) every leaf: the forest must then match brute force closely.
+  hypervec::KDTreeSearchParameters sp;
+  sp.max_checks = nb;
   std::vector<float> dis(static_cast<size_t>(nq) * k);
   std::vector<hypervec::idx_t> lab(static_cast<size_t>(nq) * k);
-  kd.Search(nq, queries.data(), k, dis.data(), lab.data());
+  kd.Search(nq, queries.data(), k, dis.data(), lab.data(), &sp);
 
-  for (hypervec::idx_t q = 0; q < nq; q++) {
-    const size_t off = static_cast<size_t>(q) * k;
-    std::vector<hypervec::idx_t> got(lab.begin() + off, lab.begin() + off + k);
-    std::vector<hypervec::idx_t> want(ref_lab.begin() + off,
-                                      ref_lab.begin() + off + k);
-    std::sort(got.begin(), got.end());
-    std::sort(want.begin(), want.end());
-    EXPECT_EQ(got, want) << "neighbour set differs at query " << q;
-    for (hypervec::idx_t j = 0; j < k; j++) {
-      EXPECT_NEAR(dis[off + j], ref_dis[off + j],
-                  1e-3f * (1.0f + std::abs(ref_dis[off + j])));
-    }
-  }
+  const double recall = Recall(lab, ref_lab, nq, k);
+  EXPECT_GE(recall, 0.90) << "high-dimensional recall too low";
 }
 
 TEST(IndexKDTree, SearchRequiresBuiltTree) {

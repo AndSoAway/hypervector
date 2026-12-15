@@ -7,6 +7,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <omp.h>
 
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
@@ -181,6 +182,14 @@ TEST(IndexHNSWPQ, TrainAddSearchSmoke) {
 // an IndexPQ as the storage of a plain IndexHNSW (which then uses the PQ DC
 // for both construction and search).
 TEST(IndexHNSWPQ, DualStorageBuildBeatsPQOnlyBuild) {
+  // Compare storage choices with a reproducible construction schedule. The
+  // dual builder is serial, while the plain HNSW control inserts in parallel
+  // by default; scheduling changes its graph and confounds this comparison.
+  struct ThreadGuard {
+    int previous = omp_get_max_threads();
+    ~ThreadGuard() { omp_set_num_threads(previous); }
+  } guard;
+  omp_set_num_threads(1);
   const hypervec::idx_t d = 32, nb = 4000, nq = 100;
   const hypervec::idx_t M_pq = 8;
   const int nbits = 8;
@@ -210,6 +219,8 @@ TEST(IndexHNSWPQ, DualStorageBuildBeatsPQOnlyBuild) {
   // both use the ADC computer.
   auto* pq_storage = new hypervec::IndexPQ(d, M_pq, nbits);
   pq_storage->Train(nb, base.data());
+  ASSERT_EQ(dynamic_cast<hypervec::IndexPQ*>(dual.storage)->pq.centroids,
+            pq_storage->pq.centroids);
   hypervec::IndexHNSW pq_only(pq_storage, M_hnsw);
   pq_only.own_fields = true;
   pq_only.is_trained = true;

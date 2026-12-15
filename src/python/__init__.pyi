@@ -1732,6 +1732,9 @@ class HNSW:
     def Reset(self) -> None: ...
 
 class IndexHNSW(Index):
+    build_threads: int
+    shuffled_insert_order: bool
+    def PrepareL2Pruning(self) -> None: ...
     hnsw: HNSW
     storage: Index
     own_fields: bool
@@ -4423,3 +4426,46 @@ class Kmeans:
     def Assign(
         self, x: npt.NDArray[np.float32]
     ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.int64]]: ...
+
+
+# Migrated OPQ / random-hyperplane LSH indexes.
+class LSHIndexOptions:
+    table_count: int
+    bits_per_table: int
+    probe_count: int
+    candidate_limit: int
+    random_seed: int
+    def __init__(self) -> None: ...
+
+class IndexLSH(Index):
+    def __init__(self, dimension: int, metric: int = kMetricInnerProduct,
+                 options: LSHIndexOptions = ...) -> None: ...
+    def PrepareScoreFilter(self) -> None: ...
+    def PrepareScoreFilterReplicas(self, byte_budget: int) -> int: ...
+
+class IndexPreTransform(Index): ...
+
+def MakeOPQIndex(dimension: int, m: int, nbits: int, nlist: int,
+                 iterations: int = 8, pq_iterations: int = 25) -> IndexPreTransform: ...
+make_opq_index = MakeOPQIndex
+
+
+class NNDescentIndexOptions:
+    max_degree: int
+    ef_search: int
+    check_relative_distance: bool
+    nn_descent_iterations: int
+    build_threads: int
+    nn_descent_convergence_threshold: float
+    random_seed: int
+    graph_prune_alpha: float
+    graph_min_in_degree: int
+    def __init__(self) -> None: ...
+
+class IndexNNDescent(Index):
+    def build(self, x: npt.NDArray[np.float32]) -> None: ...
+    def Reset(self) -> None: ...
+
+class IndexNNDescentFlat(IndexNNDescent):
+    def __init__(self, dimension: int, metric: int = kMetricL2,
+                 options: NNDescentIndexOptions = ..., metric_arg: float = 0.0) -> None: ...

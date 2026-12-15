@@ -203,7 +203,10 @@ void ProductQuantizer::Train(idx_t n, const float* x,
 
         // Independent seed per subquantizer keeps the training reproducible
         // while preventing the same starting permutation across all m.
-        kp.seed = params.seed + static_cast<int>(m);
+        // Each worker needs its own parameters: mutating the shared kp.seed
+        // races with other workers initializing their k-means runs.
+        KMeansParameters subquantizer_parameters = kp;
+        subquantizer_parameters.seed = params.seed + static_cast<int>(m);
 
         if (params.verbose) {
 #ifdef _OPENMP
@@ -222,7 +225,7 @@ void ProductQuantizer::Train(idx_t n, const float* x,
         }
 
         RunKMeans(training_count, xslice.data(), dsub, ksub, GetCentroids(m, 0),
-                  kp);
+                  subquantizer_parameters);
       } catch (...) {
 #pragma omp critical
         exceptions.emplace_back(static_cast<int>(m), std::current_exception());

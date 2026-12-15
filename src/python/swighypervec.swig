@@ -21,6 +21,7 @@
 #include <index/ivf/index_ivf_flat.h>
 #include <index/kdtree/index_kdtree.h>
 #include <quantization/pq/index_ivfpq.h>
+#include <quantization/rabitq/index_ivf_rabitq.h>
 #include <quantization/lvq/index_lvq.h>
 #include <quantization/lvq/index_ivflvq.h>
 #include <index/refine/index_refine.h>
@@ -379,7 +380,15 @@ struct IndexIVFLVQ : IndexIVF {
               MetricType metric = kMetricL2);
 };
 
+struct IndexIVFRaBitQ : IndexIVF {
+  IndexIVFRaBitQ(idx_t d, idx_t nlist, uint64_t seed = 1234,
+                 int rotation_rounds = 3, MetricType metric = kMetricL2);
+  bool by_residual;
+};
+
 struct IndexIVFPQ : IndexIVF {
+  bool by_residual;
+  int use_precomputed_table;
   IndexIVFPQ(idx_t d, idx_t nlist, idx_t M, int nbits,
              MetricType metric = kMetricL2);
 };

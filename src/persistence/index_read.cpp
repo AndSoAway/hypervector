@@ -8,6 +8,11 @@
  * HNSW-only index read implementation
  */
 
+#include <quantization/rabitq/index_ivf_rabitq.h>
+#include <cmath>
+#include <cstring>
+
+
 #include <utils/log/assert.h>
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
@@ -305,6 +310,58 @@ Index* ReadIndex(IOReader* f, int io_flags) {
       READANDCHECK(codes.data(), sz * idx->pq.code_size);
       idx->invlists->add_entries(list_no, sz, ids.data(), codes.data());
     }
+    return idx.release();
+  }
+
+  if (h == fourcc("IVRQ")) {
+    auto idx = std::make_unique<IndexIVFRaBitQ>();
+    read_index_header(*idx, f);
+    READ1(idx->nlist);
+    READ1(idx->nprobe);
+    HYPERVEC_THROW_IF_NOT(idx->d > 0 && idx->nlist > 0 && idx->nprobe > 0 &&
+                          idx->n_total >= 0 && idx->is_trained && idx->metric_type == kMetricL2);
+    const size_t expected = mul_no_overflow(static_cast<size_t>(idx->nlist),
+                                            static_cast<size_t>(idx->d), "RaBitQ centroids");
+    HYPERVEC_THROW_IF_NOT(expected < get_deserialization_vector_byte_limit() / sizeof(float));
+    READVECTOR(idx->centroids);
+    HYPERVEC_THROW_IF_NOT(idx->centroids.size() == expected);
+    for (float value : idx->centroids) HYPERVEC_THROW_IF_NOT(std::isfinite(value));
+    uint8_t residual;
+    uint64_t seed;
+    int rounds;
+    READ1(residual);
+    HYPERVEC_THROW_IF_NOT(residual <= 1);
+    READ1(seed);
+    READ1(rounds);
+    idx->by_residual = residual != 0;
+    idx->rabitq = std::make_unique<RaBitQQuantizer>(idx->d, seed, rounds);
+    const size_t code_size = idx->rabitq->CodeSize();
+    delete idx->invlists;
+    idx->invlists = nullptr;
+    idx->invlists = new ArrayInvertedLists(static_cast<size_t>(idx->nlist), code_size);
+    size_t total = 0;
+    for (size_t list = 0; list < static_cast<size_t>(idx->nlist); ++list) {
+      size_t count;
+      READ1(count);
+      HYPERVEC_THROW_IF_NOT(count <= static_cast<size_t>(idx->n_total) - total);
+      HYPERVEC_THROW_IF_NOT(count < get_deserialization_vector_byte_limit() / sizeof(idx_t));
+      const size_t bytes = mul_no_overflow(count, code_size, "RaBitQ list codes");
+      HYPERVEC_THROW_IF_NOT(bytes < get_deserialization_vector_byte_limit());
+      std::vector<idx_t> ids(count);
+      std::vector<uint8_t> codes(bytes);
+      READANDCHECK(ids.data(), count);
+      READANDCHECK(codes.data(), bytes);
+      for (size_t row = 0; row < count; ++row) {
+        float norm, scale;
+        const uint8_t* factors = codes.data() + row * code_size + idx->rabitq->BitBytes();
+        std::memcpy(&norm, factors, sizeof(float));
+        std::memcpy(&scale, factors + sizeof(float), sizeof(float));
+        HYPERVEC_THROW_IF_NOT(std::isfinite(norm) && norm >= 0 && std::isfinite(scale) && scale >= 0);
+      }
+      if (count) idx->invlists->add_entries(list, count, ids.data(), codes.data());
+      total += count;
+    }
+    HYPERVEC_THROW_IF_NOT(total == static_cast<size_t>(idx->n_total));
     return idx.release();
   }
 

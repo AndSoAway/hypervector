@@ -6,16 +6,22 @@
 
 %include <stdint.i>
 %include <std_string.i>
+%include <std_vector.i>
 
 %{
 #include <Python.h>
 #include <index/index.h>
+#include <index/nndescent/index_nndescent.h>
+#include <index/lsh/index_lsh.h>
+#include <index/opq/opq_matrix.h>
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
 #include <index/hnsw/index_hnsw_lvq.h>
 #include <index/hnsw/index_hnsw_pq.h>
 #include <index/ivf/index_ivf_flat.h>
+#include <index/kdtree/index_kdtree.h>
 #include <quantization/pq/index_ivfpq.h>
+#include <quantization/rabitq/index_ivf_rabitq.h>
 #include <quantization/lvq/index_lvq.h>
 #include <quantization/lvq/index_ivflvq.h>
 #include <index/refine/index_refine.h>
@@ -23,6 +29,10 @@
 #include <persistence/io.h>
 #include <utils/structures/sparse_row.h>
 #include <utils/structures/term_dictionary.h>
+#include <utils/algo/sparse_vector/sparse_inverted_index.h>
+#include <utils/algo/bm25/inverted_index.h>
+#include <utils/algo/bm25/text_to_sparse.h>
+#include <utils/algo/bm25/analyzer.h>
 
 #include <cstring>
 #include <memory>
@@ -83,6 +93,22 @@ void index_train(hypervec::Index* index, PyObject* obj) {
   read_float32_matrix(obj, index->d, &data, &n, &d, &view);
   try {
     call_without_python_gil([&] { index->Train(n, data); });
+  } catch (...) {
+    PyBuffer_Release(&view);
+    throw;
+  }
+  PyBuffer_Release(&view);
+}
+
+void index_build_nndescent(hypervec::Index* index, PyObject* obj) {
+  auto* nnd = dynamic_cast<hypervec::IndexNNDescent*>(index);
+  if (!nnd) throw std::runtime_error("build is available for NNDescent; other indexes use train/add");
+  const float* data = nullptr;
+  hypervec::idx_t n = 0, d = 0;
+  Py_buffer view;
+  read_float32_matrix(obj, index->d, &data, &n, &d, &view);
+  try {
+    call_without_python_gil([&] { nnd->Build(n, data); });
   } catch (...) {
     PyBuffer_Release(&view);
     throw;
@@ -243,6 +269,10 @@ PyObject* term_dictionary_serialize(const hypervec::TermDictionary* dict) {
   }
 }
 
+// Token lists for the BM25 analyzer cross to Python as a list of str.
+// Must be instantiated at global scope, before `namespace hypervec`.
+%template(StringVector) std::vector<std::string>;
+
 namespace hypervec {
 
 typedef int64_t idx_t;
@@ -269,6 +299,43 @@ struct Index {
   bool is_trained;
   MetricType metric_type;
   virtual ~Index();
+  virtual void Reset();
+};
+
+struct LSHIndexOptions {
+  size_t table_count;
+  size_t bits_per_table;
+  size_t probe_count;
+  size_t candidate_limit;
+  uint64_t random_seed;
+};
+struct IndexLSH : Index {
+  IndexLSH(idx_t dimension, MetricType metric = kMetricInnerProduct,
+           LSHIndexOptions options = {});
+  void PrepareScoreFilter() const;
+  size_t PrepareScoreFilterReplicas(size_t byte_budget) const;
+};
+%nodefaultctor IndexPreTransform;
+struct IndexPreTransform : Index {};
+%clearnodefaultctor IndexPreTransform;
+
+struct NNDescentIndexOptions {
+  size_t max_degree;
+  size_t ef_search;
+  bool check_relative_distance;
+  size_t nn_descent_iterations;
+  size_t build_threads;
+  double nn_descent_convergence_threshold;
+  uint64_t random_seed;
+  float graph_prune_alpha;
+  size_t graph_min_in_degree;
+};
+%nodefaultctor IndexNNDescent;
+struct IndexNNDescent : Index {};
+%clearnodefaultctor IndexNNDescent;
+struct IndexNNDescentFlat : IndexNNDescent {
+  IndexNNDescentFlat(idx_t dimension, MetricType metric = kMetricL2,
+                     NNDescentIndexOptions options = {}, float metric_arg = 0.0f);
 };
 
 struct IndexFlatIP : Index {
@@ -280,7 +347,17 @@ struct IndexFlatL2 : Index {
 };
 
 struct IndexHNSWFlat : Index {
+  int build_threads;
+  bool shuffled_insert_order;
+  void PrepareL2Pruning();
   IndexHNSWFlat(int d, int M, MetricType metric = kMetricL2);
+};
+
+struct IndexKDTree : Index {
+  int leaf_size;
+  explicit IndexKDTree(idx_t d, MetricType metric = kMetricL2,
+                       int leaf_size = 16);
+  void BuildTree();
 };
 
 struct IndexLVQ : Index {
@@ -303,7 +380,15 @@ struct IndexIVFLVQ : IndexIVF {
               MetricType metric = kMetricL2);
 };
 
+struct IndexIVFRaBitQ : IndexIVF {
+  IndexIVFRaBitQ(idx_t d, idx_t nlist, uint64_t seed = 1234,
+                 int rotation_rounds = 3, MetricType metric = kMetricL2);
+  bool by_residual;
+};
+
 struct IndexIVFPQ : IndexIVF {
+  bool by_residual;
+  int use_precomputed_table;
   IndexIVFPQ(idx_t d, idx_t nlist, idx_t M, int nbits,
              MetricType metric = kMetricL2);
 };
@@ -314,11 +399,15 @@ struct IndexRefineFlat : Index {
 };
 
 struct IndexHNSWLVQ : Index {
+  int build_threads;
+  bool shuffled_insert_order;
   IndexHNSWLVQ(int d, int nlocal, int nbits, int M_hnsw,
                MetricType metric = kMetricL2);
 };
 
 struct IndexHNSWPQ : Index {
+  int build_threads;
+  bool shuffled_insert_order;
   IndexHNSWPQ(int d, int M_pq, int nbits, int M_hnsw,
               MetricType metric = kMetricL2);
 };
@@ -424,6 +513,138 @@ struct TermDictionary {
   }
 }
 
+// ---------------------------------------------------------------------------
+// BM25 full-text stack (T1 C++) exposed for the Python server's
+// search_by_full_text path. Token lists cross as a Python list of str.
+// ---------------------------------------------------------------------------
+// Three dict paths for the Chinese analyzer (jieba / hmm / user).
+struct AnalyzerParams {
+  std::string jieba_dict_path;
+  std::string hmm_model_path;
+  std::string user_dict_path;
+};
+
+#if defined(HYPERVEC_ENABLE_BM25_ANALYZER)
+// Resolve default dict paths (HYPERVEC_DICT_DIR env, else baked path).
+hypervec::AnalyzerParams DefaultAnalyzerParams();
+
+// Chinese tokenizer. Move-only in C++, so wrapped as a pointer-owned object:
+// only the ctor-from-params and analyze() are exposed, never copy/move.
+%nodefaultctor CppjiebaAnalyzer;
+struct CppjiebaAnalyzer {
+};
+%extend CppjiebaAnalyzer {
+  CppjiebaAnalyzer(const hypervec::AnalyzerParams* params) {
+    return new hypervec::CppjiebaAnalyzer(*params);
+  }
+
+  // Tokenize `text` into lowercased terms (input order, empties omitted).
+  std::vector<std::string> analyze(const std::string& text) const {
+    return $self->Analyze(text);
+  }
+}
+#endif
+
+// Tokens -> TF (doc side) / IDF (query side) sparse vectors + corpus stats.
+%nodefaultctor TextToSparse;
+struct TextToSparse {
+};
+%extend TextToSparse {
+  TextToSparse() {
+    return new hypervec::TextToSparse();
+  }
+
+  // Doc side: TF SparseRow; updates DF/avgdl/num_docs.
+  hypervec::SparseRow add_document(const std::vector<std::string>& tokens) {
+    return $self->AddDocument(tokens);
+  }
+
+  // Query side: IDF SparseRow; unseen terms dropped.
+  hypervec::SparseRow query_to_sparse(const std::vector<std::string>& tokens) const {
+    return $self->QueryToSparse(tokens);
+  }
+
+  float avgdl() const {
+    return $self->Avgdl();
+  }
+
+  uint64_t num_docs() const {
+    return $self->NumDocs();
+  }
+}
+
+// BM25 inverted index over TF SparseRows; doc ids assigned 0..n-1 by add order.
+%nodefaultctor BM25InvertedIndex;
+struct BM25InvertedIndex {
+};
+%extend BM25InvertedIndex {
+  BM25InvertedIndex() {
+    return new hypervec::BM25InvertedIndex();
+  }
+
+  // Add a Python sequence of SparseRow (TF). Doc ids continue from the
+  // current count, so call order defines doc id -> row mapping.
+  void add(PyObject* rows) {
+    if (!PySequence_Check(rows)) {
+      throw std::runtime_error("BM25InvertedIndex.add: expected a sequence of SparseRow");
+    }
+    Py_ssize_t n = PySequence_Size(rows);
+    std::vector<hypervec::SparseRow> vec;
+    vec.reserve(static_cast<size_t>(n));
+    for (Py_ssize_t i = 0; i < n; ++i) {
+      PyObject* item = PySequence_GetItem(rows, i);
+      void* ptr = nullptr;
+      int res = SWIG_ConvertPtr(item, &ptr, SWIGTYPE_p_hypervec__SparseRow, 0);
+      if (!SWIG_IsOK(res) || ptr == nullptr) {
+        Py_XDECREF(item);
+        throw std::runtime_error("BM25InvertedIndex.add: sequence element is not a SparseRow");
+      }
+      vec.push_back(*reinterpret_cast<hypervec::SparseRow*>(ptr));
+      Py_DECREF(item);
+    }
+    $self->Add(static_cast<hypervec::idx_t>(vec.size()), vec.data(), 0);
+  }
+
+  // BM25 k-NN. Returns (distances, labels) as two Python lists. avgdl must be
+  // the corpus average doc length (use avgdl()); defaulting to 1.0 disables
+  // the b length-normalization and skews scores.
+  PyObject* search(const hypervec::SparseRow* query, int k,
+                   float k1 = 1.2f, float b = 0.75f, float avgdl = 1.0f) const {
+    if (k <= 0) {
+      throw std::runtime_error("BM25InvertedIndex.search: k must be positive");
+    }
+    hypervec::SparseSearchParameters params;
+    params.bm25.k1 = k1;
+    params.bm25.b = b;
+    params.bm25.avgdl = avgdl;
+    std::vector<float> dist(static_cast<size_t>(k));
+    std::vector<hypervec::idx_t> lab(static_cast<size_t>(k));
+    // Release the GIL for the TAAT search (pure C++, touches no Python state),
+    // so concurrent Python callers actually run in parallel.
+    Py_BEGIN_ALLOW_THREADS
+    $self->Search(*query, k, dist.data(), lab.data(), &params);
+    Py_END_ALLOW_THREADS
+    PyObject* dlist = PyList_New(k);
+    PyObject* llist = PyList_New(k);
+    for (int i = 0; i < k; ++i) {
+      PyList_SetItem(dlist, i, PyFloat_FromDouble(static_cast<double>(dist[i])));
+      PyList_SetItem(llist, i, PyLong_FromLongLong(static_cast<long long>(lab[i])));
+    }
+    PyObject* tup = PyTuple_New(2);
+    PyTuple_SetItem(tup, 0, dlist);
+    PyTuple_SetItem(tup, 1, llist);
+    return tup;
+  }
+
+  float avgdl() const {
+    return $self->Avgdl();
+  }
+
+  hypervec::idx_t num_docs() const {
+    return $self->NumDocs();
+  }
+}
+
 %extend Index {
   void train(PyObject* x) {
     index_train($self, x);
@@ -433,6 +654,10 @@ struct TermDictionary {
     index_add($self, x);
   }
 
+  void build(PyObject* x) {
+    index_build_nndescent($self, x);
+  }
+
   PyObject* search(PyObject* x, hypervec::idx_t k) {
     return index_search_with_params($self, x, k, nullptr);
   }
@@ -440,6 +665,39 @@ struct TermDictionary {
   PyObject* search_with_params(PyObject* x, hypervec::idx_t k, PyObject* py_params) {
     if (!PyDict_Check(py_params)) {
       throw std::runtime_error("search_with_params: params must be a dict");
+    }
+    if (const auto* nnd = dynamic_cast<const hypervec::IndexNNDescent*>($self)) {
+      hypervec::SearchParametersNNDescent params;
+      params.ef_search = nnd->Options().ef_search;
+      params.check_relative_distance = nnd->Options().check_relative_distance;
+      PyObject* val = PyDict_GetItemString(py_params, "ef_search");
+      if (val) params.ef_search = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "check_relative_distance");
+      if (val) params.check_relative_distance = PyObject_IsTrue(val) != 0;
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
+    }
+    if (dynamic_cast<const hypervec::IndexLSH*>($self)) {
+      hypervec::SearchParametersLSH params;
+      PyObject* val = PyDict_GetItemString(py_params, "probe_count");
+      if (val) params.probe_count = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "candidate_limit");
+      if (val) params.candidate_limit = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "min_table_hits");
+      if (val) params.min_table_hits = PyLong_AsSize_t(val);
+      val = PyDict_GetItemString(py_params, "use_score_filter");
+      if (val) params.use_score_filter = PyObject_IsTrue(val) != 0;
+      val = PyDict_GetItemString(py_params, "score_filter_replica_bytes");
+      if (val) params.score_filter_replica_bytes = PyLong_AsSize_t(val);
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
+    }
+    if (dynamic_cast<const hypervec::IndexPreTransform*>($self)) {
+      hypervec::IVFSearchParameters params;
+      PyObject* val = PyDict_GetItemString(py_params, "nprobe");
+      if (val) params.nprobe = static_cast<hypervec::idx_t>(PyLong_AsLong(val));
+      if (PyErr_Occurred()) return nullptr;
+      return index_search_with_params($self, x, k, &params);
     }
     if (const auto* hnsw = dynamic_cast<const hypervec::IndexHNSW*>($self)) {
       (void)hnsw;
@@ -469,7 +727,24 @@ struct TermDictionary {
 
 }  // namespace hypervec
 
+%newobject hypervec::MakeOPQIndex;
+%inline %{
+namespace hypervec {
+IndexPreTransform* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist,
+                                int iterations = 8, int pq_iterations = 25) {
+  if (iterations <= 0 || pq_iterations <= 0)
+    throw std::invalid_argument("OPQ training iterations must be positive");
+  auto result = MakeRoutedOPQ(dimension, m, nbits, nlist);
+  auto* rotation = dynamic_cast<OPQMatrix*>(result->transform.get());
+  rotation->parameters.iterations = iterations;
+  rotation->parameters.pq_parameters.niter = pq_iterations;
+  return result.release();
+}
+}
+%}
+
 %pythoncode %{
+make_opq_index = MakeOPQIndex
 read_index = ReadIndex
 write_index = WriteIndex
 %}

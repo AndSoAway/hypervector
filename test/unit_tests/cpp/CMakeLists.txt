@@ -6,6 +6,11 @@
 # HNSW-only test configuration
 
 set(HYPERVEC_TEST_SRC
+  test_rabitq_quantizer.cpp
+  test_ivfpq_batched_adc.cpp
+  test_inverted_list_scanner.cpp
+  test_index_ivf_rabitq.cpp
+  test_index_ivf_correctness.cpp
   test_bm25.cpp
   test_text_to_sparse.cpp
   test_heap.cpp

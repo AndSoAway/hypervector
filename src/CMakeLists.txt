@@ -12,6 +12,19 @@ project(hypervec VERSION 1.0.0)
 # =============================================================================
 
 set(HYPERVEC_SRC
+  index/graph/graph_searcher.cpp
+  index/graph/graph_storage.cpp
+  index/graph/graph_validation.cpp
+  index/graph/neighbor_pruner.cpp
+  index/graph/paged_graph_storage.cpp
+  index/graph/vamana_builder.cpp
+  index/graph/visited_table.cpp
+  index/diskann/diskann_searcher.cpp
+  index/diskann/diskann_storage.cpp
+  index/diskann/index_diskann.cpp
+  index/vamana/index_vamana.cpp
+  persistence/page_cache.cpp
+  persistence/random_access_io.cpp
   quantization/quantizer.cpp
   quantization/rabitq/rabitq_quantizer.cpp
   quantization/rabitq/index_ivf_rabitq.cpp
@@ -70,6 +83,19 @@ set(HYPERVEC_SRC
 )
 
 set(HYPERVEC_HEADERS
+  include/index/graph/graph_searcher.h
+  include/index/graph/graph_storage.h
+  include/index/graph/graph_validation.h
+  include/index/graph/neighbor_pruner.h
+  include/index/graph/paged_graph_storage.h
+  include/index/graph/vamana_builder.h
+  include/index/graph/visited_table.h
+  include/index/diskann/diskann_searcher.h
+  include/index/diskann/diskann_storage.h
+  include/index/diskann/index_diskann.h
+  include/index/vamana/index_vamana.h
+  include/persistence/page_cache.h
+  include/persistence/random_access_io.h
   include/quantization/quantizer.h
   include/quantization/rabitq/rabitq_quantizer.h
   include/quantization/rabitq/index_ivf_rabitq.h

@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 namespace hypervec {
 
@@ -33,8 +34,19 @@ struct IndexIVFRaBitQ : IndexIVF {
   void AddWithIds(idx_t n, const float* x, const idx_t* xids) override;
   void Reconstruct(idx_t key, float* recons) const override;
 
+  /** Cache rotated coarse centroids for residual-query scanning.  The cache is
+   * derived from the persisted centroids and is intentionally not serialized.
+   * Calling this before worker processes are forked lets them share its
+   * read-only pages. */
+  void PrecomputeSearchTables() const;
+
   uint32_t fourcc() const override;
   void write_body(IOWriter* f) const override;
+
+ private:
+  mutable std::mutex search_tables_mutex_;
+  mutable std::shared_ptr<const std::vector<float>> rotated_centroids_;
+  std::shared_ptr<const std::vector<float>> GetRotatedCentroids() const;
 
  protected:
   InvertedListScannerPtr CreateInvertedListScanner() const override;

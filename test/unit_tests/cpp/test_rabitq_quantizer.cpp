@@ -304,3 +304,26 @@ TEST(RaBitQQuantizer, HandlesZeroVectorsAndRejectsInvalidState) {
 }
 
 }  // namespace
+
+TEST(RaBitQQuantizer, BatchDistancesMatchScalarWithUnalignedCodesAndTail) {
+  for (hypervec::idx_t d : {6, 64, 512}) {
+    hypervec::RaBitQQuantizer quantizer(d);
+    auto base = MakeVectors(19, d);
+    auto query = MakeVectors(1, d);
+    std::vector<uint8_t> storage(19 * quantizer.CodeSize() + 1);
+    auto* codes = storage.data() + 1;
+    quantizer.Encode(19, base.data(), codes);
+    std::vector<float> rotated(quantizer.RotatedDimension());
+    quantizer.Transform(query.data(), rotated.data());
+    hypervec::RaBitQQuantizer::DistanceLut lut;
+    quantizer.PrepareDistanceLut(rotated.data(), &lut);
+    const float norm = SquaredNorm(query.data(), d);
+    std::vector<float> batch(19);
+    quantizer.EstimateSquaredDistancesWithLut(norm, codes, 19, lut, batch.data());
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const float scalar = quantizer.EstimateSquaredDistanceWithLut(
+          norm, codes + i * quantizer.CodeSize(), lut);
+      EXPECT_NEAR(batch[i], scalar, 1e-4F * std::max(1.0F, scalar));
+    }
+  }
+}

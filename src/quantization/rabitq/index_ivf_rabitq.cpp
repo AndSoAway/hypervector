@@ -23,6 +23,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -118,15 +119,18 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
  public:
   RaBitQInvertedListScanner(const RaBitQQuantizer& quantizer,
                             const std::vector<float>& coarse_centroids,
+                            std::shared_ptr<const std::vector<float>>
+                                rotated_centroids,
                             idx_t dimension, idx_t list_count, bool by_residual)
       : InvertedListScanner(kMetricL2, quantizer.CodeSize()),
         quantizer_(quantizer),
         coarse_centroids_(coarse_centroids),
+        rotated_centroids_(std::move(rotated_centroids)),
         dimension_(dimension),
         list_count_(list_count),
         by_residual_(by_residual),
-        residual_query_(static_cast<size_t>(dimension)),
-        rotated_query_(quantizer.RotatedDimension()) {
+        transformed_query_(quantizer.RotatedDimension()),
+        residual_rotated_query_(quantizer.RotatedDimension()) {
     HYPERVEC_THROW_IF_NOT_MSG(
         dimension > 0 && quantizer.Dimension() == dimension,
         "RaBitQ scanner dimension does not match the quantizer");
@@ -138,6 +142,13 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
     HYPERVEC_THROW_IF_NOT_MSG(
         coarse_centroids.size() == expected_centroid_count,
         "RaBitQ scanner coarse centroid table has an invalid size");
+    HYPERVEC_THROW_IF_NOT_MSG(
+        !by_residual_ ||
+            (rotated_centroids_ != nullptr &&
+            rotated_centroids_->size() ==
+                static_cast<size_t>(list_count_) *
+                    quantizer_.RotatedDimension()),
+        "RaBitQ scanner rotated centroid table has an invalid size");
   }
 
   void SetQuery(const float* query) override {
@@ -145,12 +156,16 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
                               "RaBitQ scanner query must not be null");
     query_ = query;
     query_ready_ = false;
-    if (!by_residual_) {
+    if (by_residual_) {
+      // Rotation is linear.  Transform q once per query and subtract the
+      // cached R(c) in SetList instead of recomputing R(q-c) for every probe.
+      quantizer_.Transform(query_, transformed_query_.data());
+    } else {
       PrepareQuery(query_);
     }
   }
 
-  void SetList(idx_t list_no, float /*coarse_distance*/) override {
+  void SetList(idx_t list_no, float coarse_distance) override {
     HYPERVEC_THROW_IF_NOT_MSG(
         query_ != nullptr,
         "RaBitQ scanner SetQuery must be called before SetList");
@@ -161,12 +176,22 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
       return;
     }
 
-    const float* centroid =
-        coarse_centroids_.data() + static_cast<size_t>(list_no) * dimension_;
-    for (idx_t i = 0; i < dimension_; ++i) {
-      residual_query_[static_cast<size_t>(i)] = query_[i] - centroid[i];
+    HYPERVEC_THROW_IF_NOT_MSG(
+        std::isfinite(coarse_distance) && coarse_distance >= 0.0F,
+        "RaBitQ scanner coarse distance is invalid");
+    const size_t rotated_dimension = quantizer_.RotatedDimension();
+    const float* rotated_centroid =
+        rotated_centroids_->data() +
+        static_cast<size_t>(list_no) * rotated_dimension;
+    for (size_t i = 0; i < rotated_dimension; ++i) {
+      residual_rotated_query_[i] =
+          transformed_query_[i] - rotated_centroid[i];
     }
-    PrepareQuery(residual_query_.data());
+    // The IVF assignment already computed ||q-c||^2.
+    query_norm_squared_ = coarse_distance;
+    quantizer_.PrepareDistanceLut(residual_rotated_query_.data(),
+                                  &distance_lut_);
+    query_ready_ = true;
   }
 
   float DistanceToCode(const uint8_t* code) const override {
@@ -179,23 +204,33 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
                                                      distance_lut_);
   }
 
+  void DistancesToCodes(const uint8_t* codes, size_t count,
+                        float* distances) const override {
+    HYPERVEC_THROW_IF_NOT_MSG(
+        query_ready_,
+        "RaBitQ scanner SetQuery and SetList must be called before scanning");
+    quantizer_.EstimateSquaredDistancesWithLut(
+        query_norm_squared_, codes, count, distance_lut_, distances);
+  }
+
  private:
   void PrepareQuery(const float* query) {
     query_norm_squared_ =
         SquaredNorm(query, dimension_, "RaBitQ scanner query");
-    quantizer_.Transform(query, rotated_query_.data());
-    quantizer_.PrepareDistanceLut(rotated_query_.data(), &distance_lut_);
+    quantizer_.Transform(query, transformed_query_.data());
+    quantizer_.PrepareDistanceLut(transformed_query_.data(), &distance_lut_);
     query_ready_ = true;
   }
 
   const RaBitQQuantizer& quantizer_;
   const std::vector<float>& coarse_centroids_;
+  std::shared_ptr<const std::vector<float>> rotated_centroids_;
   idx_t dimension_;
   idx_t list_count_;
   bool by_residual_;
   const float* query_ = nullptr;
-  std::vector<float> residual_query_;
-  std::vector<float> rotated_query_;
+  std::vector<float> transformed_query_;
+  std::vector<float> residual_rotated_query_;
   RaBitQQuantizer::DistanceLut distance_lut_;
   float query_norm_squared_ = 0.0F;
   bool query_ready_ = false;
@@ -231,6 +266,10 @@ void IndexIVFRaBitQ::Train(idx_t n, const float* x) {
   ValidateVectors(n, x, d, "IndexIVFRaBitQ::Train");
   std::vector<float> trained_centroids = TrainCoarseCentroids(n, x);
   centroids = std::move(trained_centroids);
+  {
+    std::lock_guard<std::mutex> lock(search_tables_mutex_);
+    rotated_centroids_.reset();
+  }
   is_trained = true;
 }
 
@@ -316,13 +355,35 @@ void IndexIVFRaBitQ::Reconstruct(idx_t key, float* recons) const {
                      key);
 }
 
+std::shared_ptr<const std::vector<float>> IndexIVFRaBitQ::GetRotatedCentroids() const {
+  HYPERVEC_THROW_IF_NOT_MSG(rabitq != nullptr,
+      "IndexIVFRaBitQ: quantizer is not configured");
+  std::lock_guard<std::mutex> lock(search_tables_mutex_);
+  if (!by_residual) return nullptr;
+  if (!rotated_centroids_) {
+    HYPERVEC_THROW_IF_NOT_MSG(centroids.size() ==
+        static_cast<size_t>(nlist) * static_cast<size_t>(d),
+        "IndexIVFRaBitQ: invalid centroid table");
+    const size_t rd = rabitq->RotatedDimension();
+    auto table = std::make_shared<std::vector<float>>(
+        mul_no_overflow(static_cast<size_t>(nlist), rd, "RaBitQ rotated centroids"));
+    for (idx_t list = 0; list < nlist; ++list) {
+      rabitq->Transform(centroids.data() + static_cast<size_t>(list) * d,
+                       table->data() + static_cast<size_t>(list) * rd);
+    }
+    rotated_centroids_ = std::move(table);
+  }
+  return rotated_centroids_;
+}
+
+void IndexIVFRaBitQ::PrecomputeSearchTables() const {
+  (void)GetRotatedCentroids();
+}
+
 InvertedListScannerPtr IndexIVFRaBitQ::CreateInvertedListScanner() const {
-  HYPERVEC_THROW_IF_NOT_MSG(
-      rabitq != nullptr,
-      "IndexIVFRaBitQ::CreateInvertedListScanner: quantizer must be "
-      "configured");
-  return std::make_unique<RaBitQInvertedListScanner>(*rabitq, centroids, d,
-                                                     nlist, by_residual);
+  auto rotated_centroids = GetRotatedCentroids();
+  return std::make_unique<RaBitQInvertedListScanner>(
+      *rabitq, centroids, std::move(rotated_centroids), d, nlist, by_residual);
 }
 
 static void ValidateIVFRaBitQForWrite(const Index& index) {

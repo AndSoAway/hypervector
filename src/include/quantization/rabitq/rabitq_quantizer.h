@@ -65,11 +65,20 @@ class RaBitQQuantizer final : public Quantizer {
 
   /** Prepare per-query signed sums once instead of revisiting every float for
    * every code in an inverted list. A nibble also handles padded dimensions. */
-  using DistanceLut = std::vector<std::array<double, 16>>;
+  using DistanceLut = std::vector<std::array<float, 16>>;
   void PrepareDistanceLut(const float* rotated_query, DistanceLut* lut) const;
   float EstimateSquaredDistanceWithLut(float query_norm_squared,
                                        const uint8_t* code,
                                        const DistanceLut& lut) const;
+
+  /** Estimate a contiguous batch of codes.  The persisted-index reader and
+   * encoder validate correction factors before codes reach this hot path, so
+   * the batch kernel validates its shared inputs once and overlaps four
+   * independent LUT streams. */
+  void EstimateSquaredDistancesWithLut(float query_norm_squared,
+                                       const uint8_t* codes, size_t count,
+                                       const DistanceLut& lut,
+                                       float* distances) const;
 
  protected:
   void TrainImpl(idx_t count, const float* vectors) override;

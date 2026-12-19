@@ -25,6 +25,7 @@
 #endif
 
 #if defined(__x86_64__)
+#include <cpuid.h>
 #include <immintrin.h>
 #endif
 
@@ -203,8 +204,6 @@ void ProductQuantizer::Train(idx_t n, const float* x,
 
         // Independent seed per subquantizer keeps the training reproducible
         // while preventing the same starting permutation across all m.
-        // Each worker needs its own parameters: mutating the shared kp.seed
-        // races with other workers initializing their k-means runs.
         KMeansParameters subquantizer_parameters = kp;
         subquantizer_parameters.seed = params.seed + static_cast<int>(m);
 
@@ -364,7 +363,129 @@ float ApplyGenericTable(const ProductQuantizer& pq, const float* dis_table,
 
 }  // namespace
 
+// Portable four-code interleaved kernel for the common 8-bit layout.  Four
+// independent codes and four partial sums per code give out-of-order cores
+// enough unrelated LUT loads to overlap their latency.  This is especially
+// important on AArch64, where there is no efficient vector gather, and is
+// also a useful alternative on x86 implementations with slow AVX2 gathers.
+size_t ApplyTableBatchInterleaved4(const float* table, const uint8_t* codes,
+                                   size_t count, size_t code_size,
+                                   size_t m_count, size_t ksub, float* out) {
+  size_t base = 0;
+  for (; base + 4 <= count; base += 4) {
+    const uint8_t* row0 = codes + (base + 0) * code_size;
+    const uint8_t* row1 = codes + (base + 1) * code_size;
+    const uint8_t* row2 = codes + (base + 2) * code_size;
+    const uint8_t* row3 = codes + (base + 3) * code_size;
+    float s00 = 0, s01 = 0, s02 = 0, s03 = 0;
+    float s10 = 0, s11 = 0, s12 = 0, s13 = 0;
+    float s20 = 0, s21 = 0, s22 = 0, s23 = 0;
+    float s30 = 0, s31 = 0, s32 = 0, s33 = 0;
+    size_t m = 0;
+    for (; m + 4 <= m_count; m += 4) {
+      const float* t0 = table + (m + 0) * ksub;
+      const float* t1 = table + (m + 1) * ksub;
+      const float* t2 = table + (m + 2) * ksub;
+      const float* t3 = table + (m + 3) * ksub;
+      s00 += t0[row0[m + 0]]; s01 += t1[row0[m + 1]];
+      s02 += t2[row0[m + 2]]; s03 += t3[row0[m + 3]];
+      s10 += t0[row1[m + 0]]; s11 += t1[row1[m + 1]];
+      s12 += t2[row1[m + 2]]; s13 += t3[row1[m + 3]];
+      s20 += t0[row2[m + 0]]; s21 += t1[row2[m + 1]];
+      s22 += t2[row2[m + 2]]; s23 += t3[row2[m + 3]];
+      s30 += t0[row3[m + 0]]; s31 += t1[row3[m + 1]];
+      s32 += t2[row3[m + 2]]; s33 += t3[row3[m + 3]];
+    }
+    float a0 = (s00 + s01) + (s02 + s03);
+    float a1 = (s10 + s11) + (s12 + s13);
+    float a2 = (s20 + s21) + (s22 + s23);
+    float a3 = (s30 + s31) + (s32 + s33);
+    for (; m < m_count; ++m) {
+      const float* tm = table + m * ksub;
+      a0 += tm[row0[m]];
+      a1 += tm[row1[m]];
+      a2 += tm[row2[m]];
+      a3 += tm[row3[m]];
+    }
+    out[base + 0] = a0;
+    out[base + 1] = a1;
+    out[base + 2] = a2;
+    out[base + 3] = a3;
+  }
+  return base;
+}
+
+// Match the low-register-pressure shape used by Faiss's generic/NEON PQ
+// scanner: four independent code streams and one accumulator per stream.
+// This trades within-code ILP for avoiding spills on cores with a smaller
+// effective register window.
+size_t ApplyTableBatchInterleaved4Single(const float* table,
+                                         const uint8_t* codes, size_t count,
+                                         size_t code_size, size_t m_count,
+                                         size_t ksub, float* out) {
+  size_t base = 0;
+  for (; base + 4 <= count; base += 4) {
+    const uint8_t* row0 = codes + (base + 0) * code_size;
+    const uint8_t* row1 = codes + (base + 1) * code_size;
+    const uint8_t* row2 = codes + (base + 2) * code_size;
+    const uint8_t* row3 = codes + (base + 3) * code_size;
+    float sum0 = 0, sum1 = 0, sum2 = 0, sum3 = 0;
+    for (size_t m = 0; m < m_count; ++m) {
+      const float* tm = table + m * ksub;
+      sum0 += tm[row0[m]];
+      sum1 += tm[row1[m]];
+      sum2 += tm[row2[m]];
+      sum3 += tm[row3[m]];
+    }
+    out[base + 0] = sum0;
+    out[base + 1] = sum1;
+    out[base + 2] = sum2;
+    out[base + 3] = sum3;
+  }
+  return base;
+}
+
+// Lower-register-pressure alternative: eight code streams with one
+// accumulator each.  Some AArch64 cores schedule this form better than the
+// 4x4 partial-sum kernel above.
+size_t ApplyTableBatchInterleaved8(const float* table, const uint8_t* codes,
+                                   size_t count, size_t code_size,
+                                   size_t m_count, size_t ksub, float* out) {
+  size_t base = 0;
+  for (; base + 8 <= count; base += 8) {
+    const uint8_t* row[8];
+    float sum[8] = {};
+    for (size_t lane = 0; lane < 8; ++lane) {
+      row[lane] = codes + (base + lane) * code_size;
+    }
+    for (size_t m = 0; m < m_count; ++m) {
+      const float* tm = table + m * ksub;
+      for (size_t lane = 0; lane < 8; ++lane) {
+        sum[lane] += tm[row[lane][m]];
+      }
+    }
+    for (size_t lane = 0; lane < 8; ++lane) {
+      out[base + lane] = sum[lane];
+    }
+  }
+  return base;
+}
+
 #if defined(__x86_64__)
+bool PreferPortableBatchOnThisX86() {
+  static const bool prefer = [] {
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (!__get_cpuid(0, &eax, &ebx, &ecx, &edx)) return false;
+    char vendor[13];
+    std::memcpy(vendor + 0, &ebx, sizeof(ebx));
+    std::memcpy(vendor + 4, &edx, sizeof(edx));
+    std::memcpy(vendor + 8, &ecx, sizeof(ecx));
+    vendor[12] = '\0';
+    return std::strcmp(vendor, "HygonGenuine") == 0;
+  }();
+  return prefer;
+}
+
 /// 8-lane AVX2 gather kernel for nbits==8 packed codes: identical LUT
 /// semantics to the per-code kernel, only the summation order changes
 /// (vertical per-lane adds instead of four serial accumulators).
@@ -484,8 +605,50 @@ void ProductQuantizer::ApplyDistanceTableBatch(const float* dis_table,
                                                const uint8_t* codes,
                                                size_t count,
                                                float* distances) const {
+#if defined(HYPERVEC_PQ_FORCE_INTERLEAVED4_SINGLE)
+  if (nbits == 8 && count >= 4) {
+    const size_t done = ApplyTableBatchInterleaved4Single(
+        dis_table, codes, count, code_size, static_cast<size_t>(M),
+        static_cast<size_t>(ksub), distances);
+    for (size_t i = done; i < count; ++i) {
+      distances[i] = ApplyDistanceTable(dis_table, codes + i * code_size);
+    }
+    return;
+  }
+#endif
+#if defined(HYPERVEC_PQ_FORCE_INTERLEAVED8)
+  if (nbits == 8 && count >= 8) {
+    const size_t done = ApplyTableBatchInterleaved8(
+        dis_table, codes, count, code_size, static_cast<size_t>(M),
+        static_cast<size_t>(ksub), distances);
+    for (size_t i = done; i < count; ++i) {
+      distances[i] = ApplyDistanceTable(dis_table, codes + i * code_size);
+    }
+    return;
+  }
+#endif
+#if defined(HYPERVEC_PQ_FORCE_PORTABLE_BATCH)
+  if (nbits == 8 && count >= 4) {
+    const size_t done = ApplyTableBatchInterleaved4(
+        dis_table, codes, count, code_size, static_cast<size_t>(M),
+        static_cast<size_t>(ksub), distances);
+    for (size_t i = done; i < count; ++i) {
+      distances[i] = ApplyDistanceTable(dis_table, codes + i * code_size);
+    }
+    return;
+  }
+#endif
 #if defined(__x86_64__)
   if (nbits == 8 && count >= 4 && __builtin_cpu_supports("avx2")) {
+    if (PreferPortableBatchOnThisX86()) {
+      const size_t done = ApplyTableBatchInterleaved4(
+          dis_table, codes, count, code_size, static_cast<size_t>(M),
+          static_cast<size_t>(ksub), distances);
+      for (size_t i = done; i < count; ++i) {
+        distances[i] = ApplyDistanceTable(dis_table, codes + i * code_size);
+      }
+      return;
+    }
     size_t done = 0;
     if (static_cast<size_t>(M) >= 16) {
       // Subquantizer-lane kernel: one 128-bit row load per code per 16
@@ -498,6 +661,16 @@ void ProductQuantizer::ApplyDistanceTableBatch(const float* dis_table,
                                  static_cast<size_t>(M),
                                  static_cast<size_t>(ksub), distances);
     }
+    for (size_t i = done; i < count; ++i) {
+      distances[i] = ApplyDistanceTable(dis_table, codes + i * code_size);
+    }
+    return;
+  }
+#else
+  if (nbits == 8 && count >= 4) {
+    const size_t done = ApplyTableBatchInterleaved4(
+        dis_table, codes, count, code_size, static_cast<size_t>(M),
+        static_cast<size_t>(ksub), distances);
     for (size_t i = done; i < count; ++i) {
       distances[i] = ApplyDistanceTable(dis_table, codes + i * code_size);
     }

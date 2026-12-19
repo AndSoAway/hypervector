@@ -80,3 +80,21 @@ TEST(IndexIVFFlat, PersistenceRoundtripPreservesSearch) {
   EXPECT_EQ(restored_distances, source_distances);
   EXPECT_EQ(restored_labels, source_labels);
 }
+
+TEST(IndexIVFFlat, Batch4MatchesScalarForBothMetricsAndTail) {
+  for (auto metric : {hypervec::kMetricL2, hypervec::kMetricInnerProduct}) {
+    const auto base = RandomVectors(71, 13, 201);
+    const auto queries = RandomVectors(7, 13, 202);
+    hypervec::IndexIVFFlat index(13, 1, metric);
+    index.Train(71, base.data());
+    index.Add(71, base.data());
+    std::vector<float> scalar(35), batch(35);
+    std::vector<hypervec::idx_t> scalar_ids(35), batch_ids(35);
+    index.use_batch4 = false;
+    index.Search(7, queries.data(), 5, scalar.data(), scalar_ids.data());
+    index.use_batch4 = true;
+    index.Search(7, queries.data(), 5, batch.data(), batch_ids.data());
+    EXPECT_EQ(scalar_ids, batch_ids);
+    for (size_t i = 0; i < scalar.size(); ++i) EXPECT_NEAR(scalar[i], batch[i], 1e-5F);
+  }
+}

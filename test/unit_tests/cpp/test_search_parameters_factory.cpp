@@ -14,6 +14,8 @@
 #include <index/ivf/index_ivf_flat.h>
 #include <index/lsh/index_lsh.h>
 #include <index/nndescent/index_nndescent.h>
+#include <index/nsg/index_nsg.h>
+#include <index/nsw/index_nsw.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <index/search_parameters_factory.h>
 #include <index/opq/vector_transform.h>
@@ -170,5 +172,43 @@ TEST(SearchParametersFactory, RejectsInvalidAndAmbiguousValues) {
 
   hypervec::IndexFlatL2 flat(4);
   EXPECT_THROW(hypervec::CreateSearchParameters(flat, unknown),
+               hypervec::HypervecException);
+}
+
+TEST(SearchParametersFactory, CreatesNswAndNsgParameters) {
+  hypervec::NSWIndexOptions nsw_options;
+  nsw_options.max_degree = 8;
+  nsw_options.ef_construction = 8;
+  nsw_options.ef_search = 29;
+  nsw_options.check_relative_distance = false;
+  hypervec::IndexNSWFlat nsw(4, hypervec::kMetricL2, nsw_options);
+  hypervec::SearchConfig nsw_config;
+  nsw_config.SetInteger("ef", 41).SetBoolean("check_relative_distance", true);
+  auto nsw_base = hypervec::CreateSearchParameters(nsw, nsw_config);
+  auto* nsw_params =
+      dynamic_cast<hypervec::SearchParametersNSW*>(nsw_base.get());
+  ASSERT_NE(nsw_params, nullptr);
+  EXPECT_EQ(nsw_params->ef_search, 41U);
+  EXPECT_TRUE(nsw_params->check_relative_distance);
+  EXPECT_EQ(hypervec::DescribeSearchParameters(nsw).name, "nsw");
+
+  hypervec::NSGIndexOptions nsg_options;
+  nsg_options.ef_search = 37;
+  nsg_options.check_relative_distance = false;
+  hypervec::IndexNSGFlat nsg(4, hypervec::kMetricL2, nsg_options);
+  hypervec::SearchConfig nsg_config;
+  nsg_config.SetInteger("ef_search", 47)
+      .SetBoolean("check_relative_distance", true);
+  auto nsg_base = hypervec::CreateSearchParameters(nsg, nsg_config);
+  auto* nsg_params =
+      dynamic_cast<hypervec::SearchParametersNSG*>(nsg_base.get());
+  ASSERT_NE(nsg_params, nullptr);
+  EXPECT_EQ(nsg_params->ef_search, 47U);
+  EXPECT_TRUE(nsg_params->check_relative_distance);
+  EXPECT_EQ(hypervec::DescribeSearchParameters(nsg).name, "nsg");
+
+  hypervec::SearchConfig bad;
+  bad.SetBoolean("ef_search", true);
+  EXPECT_THROW(hypervec::CreateSearchParameters(nsg, bad),
                hypervec::HypervecException);
 }

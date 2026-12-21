@@ -32,8 +32,13 @@ set(HYPERVEC_SRC
   persistence/page_cache.cpp
   persistence/random_access_io.cpp
   index/nndescent/index_nndescent.cpp
+  index/nsg/index_nsg.cpp
+  index/nsw/index_nsw.cpp
   index/graph/nn_descent_builder.cpp
+  index/graph/nsg_builder.cpp
+  index/graph/nsw_builder.cpp
   persistence/nndescent_io.cpp
+  persistence/nsg_nsw_io.cpp
   index/hnsw/hnsw_graph_storage.cpp
   persistence/opq_lsh_io.cpp
   index/lsh/index_lsh.cpp
@@ -148,6 +153,10 @@ set(HYPERVEC_HEADERS
   include/index/flat/index_flat_codes.h
   include/index/kdtree/index_kdtree.h
   include/index/hnsw/index_hnsw.h
+  include/index/nsg/index_nsg.h
+  include/index/nsw/index_nsw.h
+  include/index/graph/nsg_builder.h
+  include/index/graph/nsw_builder.h
   include/index/hnsw/index_hnsw_pq.h
   include/index/hnsw/index_hnsw_lvq.h
   include/index/hnsw/hnsw.h

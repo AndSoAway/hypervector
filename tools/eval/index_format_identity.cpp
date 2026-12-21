@@ -58,7 +58,8 @@ IndexFormatIdentity DescribeIndexFormat(const std::filesystem::path& path) {
       {"pq", "IPQ8"},      {"lvq", "ILVQ"},      {"ivf_flat", "IVFf"},
       {"ivf_pq", "IVPQ"},  {"ivf_lvq", "IVLQ"},  {"ivf_rabitq", "IVRQ"},
       {"id_map", "IxMp"},  {"pre_transform", "IPTr"}, {"lsh", "ILSh"},
-      {"nn_descent_flat", "INNf"}, {"diskann_flat", "IDAf"},
+      {"nn_descent_flat", "INNf"}, {"nsg_flat", "INGf"}, {"nsw_flat", "INSf"},
+      {"diskann_flat", "IDAf"},
       {"hnsw_flat", "IHNf"}, {"hnsw_pq", "IHNp"}, {"hnsw_lvq", "IHNl"},
       {"kdtree", "IKDr"},  {"refine_flat", "IRFf"},
   };

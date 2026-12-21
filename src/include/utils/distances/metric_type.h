@@ -68,6 +68,35 @@ inline MetricType MetricTypeFromInt(int x) {
   return static_cast<MetricType>(x);
 }
 
+/// Stable lowercase name for logging and reports.
+inline const char* MetricTypeName(MetricType metric) {
+  switch (metric) {
+    case kMetricInnerProduct:
+      return "inner_product";
+    case kMetricL2:
+      return "l2";
+    case kMetricL1:
+      return "l1";
+    case kMetricLinf:
+      return "linf";
+    case kMetricLp:
+      return "lp";
+    case kMetricCanberra:
+      return "canberra";
+    case kMetricBrayCurtis:
+      return "bray_curtis";
+    case kMetricJensenShannon:
+      return "jensen_shannon";
+    case kMetricJaccard:
+      return "jaccard";
+    case kMetricNaNEuclidean:
+      return "nan_euclidean";
+    case kMetricGower:
+      return "gower";
+  }
+  return "unknown";
+}
+
 /// Count of entries in the MetricType enum.
 constexpr size_t MetricTypeCount() {
   return (kMetricLp - kMetricInnerProduct) + 1 +

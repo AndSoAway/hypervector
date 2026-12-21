@@ -28,6 +28,7 @@
 #include <index/refine/index_refine.h>
 #include <persistence/index_io.h>
 #include <persistence/io.h>
+#include <utils/log/logger.h>
 #include <utils/structures/sparse_row.h>
 #include <utils/structures/term_dictionary.h>
 #include <utils/algo/sparse_vector/sparse_inverted_index.h>
@@ -35,6 +36,7 @@
 #include <utils/algo/bm25/text_to_sparse.h>
 #include <utils/algo/bm25/analyzer.h>
 
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -147,14 +149,37 @@ PyObject* index_search_with_params(const hypervec::Index* index, PyObject* obj,
 
   std::vector<float> distances(static_cast<size_t>(n * k));
   std::vector<hypervec::idx_t> labels(static_cast<size_t>(n * k));
+  const auto search_start = std::chrono::steady_clock::now();
   try {
     call_without_python_gil([&] {
       index->Search(n, data, k, distances.data(), labels.data(), params);
     });
+  } catch (const std::exception& error) {
+    const double elapsed_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - search_start)
+            .count();
+    HYPERVEC_LOG_ERROR(
+        "event=index_search status=failure type=%s queries=%lld k=%lld "
+        "code=%s reason=%s elapsed_ms=%.3f",
+        hypervec::IndexTypeName(*index).c_str(), static_cast<long long>(n),
+        static_cast<long long>(k), hypervec::ClassifyErrorCode(error.what()),
+        error.what(), elapsed_ms);
+    PyBuffer_Release(&view);
+    throw;
   } catch (...) {
     PyBuffer_Release(&view);
     throw;
   }
+  const double search_elapsed_ms =
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - search_start)
+          .count();
+  HYPERVEC_LOG_INFO(
+      "event=index_search status=success type=%s queries=%lld k=%lld "
+      "elapsed_ms=%.3f",
+      hypervec::IndexTypeName(*index).c_str(), static_cast<long long>(n),
+      static_cast<long long>(k), search_elapsed_ms);
   PyBuffer_Release(&view);
 
   PyObject* py_distances = PyList_New(n);
@@ -769,8 +794,25 @@ IndexPreTransform* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist
 }
 %}
 
+%inline %{
+const char* hypervec_log_level() {
+  return hypervec::LogLevelName(hypervec::GetLogLevel());
+}
+
+void hypervec_set_log_level(const char* level) {
+  hypervec::LogLevel parsed = hypervec::LogLevel::kWarn;
+  if (!hypervec::ParseLogLevel(level, &parsed)) {
+    throw std::runtime_error(
+        "log level must be off, error, warn, info, or debug");
+  }
+  hypervec::SetLogLevel(parsed);
+}
+%}
+
 %pythoncode %{
 make_opq_index = MakeOPQIndex
 read_index = ReadIndex
 write_index = WriteIndex
+get_log_level = hypervec_log_level
+set_log_level = hypervec_set_log_level
 %}

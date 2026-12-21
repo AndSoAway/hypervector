@@ -33,6 +33,8 @@ __all__ = [
     "WriteIndex",
     "read_index",
     "write_index",
+    "get_log_level",
+    "set_log_level",
     "kMetricInnerProduct",
     "kMetricL2",
 ]

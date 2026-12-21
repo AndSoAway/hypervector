@@ -10,16 +10,49 @@
 
 #include <utils/distances/distance_computer.h>
 #include <utils/log/exception.h>
+#include <utils/log/logger.h>
 #include <index/index.h>
 #include <utils/common/range_search_result.h>
 #include <utils/distances/distances.h>
 
+#include <cinttypes>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <typeinfo>
+
+#if defined(__GNUG__)
+#include <cxxabi.h>
+#endif
 
 namespace hypervec {
 
-Index::~Index() = default;
+Index::~Index() {
+  HYPERVEC_LOG_INFO(
+      "event=index_release status=success type=index dimension=%d vectors=%" PRId64
+      " metric=%d",
+      d, static_cast<int64_t>(n_total), static_cast<int>(metric_type));
+}
+
+std::string IndexTypeName(const Index& index) {
+  const char* mangled = typeid(index).name();
+#if defined(__GNUG__)
+  int status = 0;
+  std::unique_ptr<char, void (*)(void*)> demangled(
+      abi::__cxa_demangle(mangled, nullptr, nullptr, &status), std::free);
+  if (status == 0 && demangled != nullptr) {
+    std::string name(demangled.get());
+    constexpr const char* kNamespacePrefix = "hypervec::";
+    if (name.rfind(kNamespacePrefix, 0) == 0) {
+      name.erase(0, std::strlen(kNamespacePrefix));
+    }
+    return name;
+  }
+#endif
+  return mangled;
+}
 
 void Index::Train(idx_t /*n*/, const float* /*x*/) {
   // does nothing by default

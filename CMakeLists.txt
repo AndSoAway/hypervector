@@ -24,8 +24,9 @@ set(CMAKE_CXX_STANDARD 20)
 
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
-# Valid values are generic, avx2, avx512, avx512_spr, sve.
-option(HYPERVEC_OPT_LEVEL "generic" "")
+set(HYPERVEC_OPT_LEVEL "generic" CACHE STRING
+    "CPU optimization level: generic or dd (runtime AVX2/AVX512 with fallback)")
+set_property(CACHE HYPERVEC_OPT_LEVEL PROPERTY STRINGS generic dd)
 option(HYPERVEC_ENABLE_MKL "Enable MKL." OFF)
 option(HYPERVEC_ENABLE_PYTHON "Build Python extension." OFF)
 option(HYPERVEC_ENABLE_C_API "Build C API." OFF)
@@ -33,6 +34,12 @@ option(HYPERVEC_ENABLE_EXTRAS "Build extras like benchmarks and demos" OFF)
 option(HYPERVEC_USE_LTO "Enable Link-Time optimization" OFF)
 option(HYPERVEC_ENABLE_BM25_ANALYZER "Enable cppjieba-based Chinese analyzer" ON)
 option(HYPERVEC_ENABLE_EVAL "Build the hypervec_eval command-line tools" OFF)
+
+if(NOT HYPERVEC_OPT_LEVEL MATCHES "^(generic|dd)$")
+  message(FATAL_ERROR
+    "HYPERVEC_OPT_LEVEL='${HYPERVEC_OPT_LEVEL}' is unavailable. The current "
+    "CMake build supports 'generic' and 'dd', not separate ISA libraries.")
+endif()
 
 if(HYPERVEC_ENABLE_BM25_ANALYZER)
   set(HYPERVEC_BM25_DICT_INSTALL_DIR

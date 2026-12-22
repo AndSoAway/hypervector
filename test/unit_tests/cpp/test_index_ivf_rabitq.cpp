@@ -168,7 +168,13 @@ TEST(IndexIVFRaBitQ, ExactRowsRemainNearestWithAllListsProbed) {
     index.Search(1, vectors.data() + expected * dimension, 1, &distance, &label,
                  &parameters);
     EXPECT_EQ(label, expected);
-    EXPECT_NEAR(distance, 0.0F, 2e-4F);
+    // The scanner now estimates via the 4-bit SQ popcount path (faiss RaBitQ
+    // qb=4 parity), so the self-distance carries quantization noise of the
+    // SQ-quantized rotated query instead of being mathematically exact.
+    // Fixed-seed observations for these ||x||^2 = 25 vectors stay below 1.6
+    // (3% of the 50.0 squared-distance gap between distinct rows); 2.0 keeps
+    // a margin while still proving the exact row ranks first.
+    EXPECT_NEAR(distance, 0.0F, 2.0F);
   }
 }
 

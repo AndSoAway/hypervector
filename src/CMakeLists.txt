@@ -47,6 +47,7 @@ set(HYPERVEC_SRC
   index/pretransform/index_pre_transform.cpp
   quantization/quantizer.cpp
   quantization/rabitq/rabitq_quantizer.cpp
+  quantization/rabitq/rabitq_kernels.cpp
   quantization/rabitq/index_ivf_rabitq.cpp
   quantization/pq/pq_quantizer_adapter.cpp
   quantization/lvq/lvq_quantizer_adapter.cpp
@@ -134,6 +135,7 @@ set(HYPERVEC_HEADERS
   include/index/pretransform/index_pre_transform.h
   include/quantization/quantizer.h
   include/quantization/rabitq/rabitq_quantizer.h
+  include/quantization/rabitq/rabitq_kernels.h
   include/quantization/rabitq/index_ivf_rabitq.h
   include/quantization/pq/pq_quantizer_adapter.h
   include/quantization/lvq/lvq_quantizer_adapter.h
@@ -213,6 +215,7 @@ if(HYPERVEC_OPT_LEVEL STREQUAL "dd")
   # nor the dispatcher inherit AVX flags, including installed consumers.
   add_library(hypervec_avx2_kernels OBJECT
     utils/distances/distances_simd.cpp
+    quantization/rabitq/rabitq_kernels.cpp
     index/refine/rerank_kernels.cpp)
   target_include_directories(hypervec_avx2_kernels PRIVATE
     include ${CMAKE_CURRENT_SOURCE_DIR})

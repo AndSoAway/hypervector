@@ -368,3 +368,23 @@ TEST(IndexIVFRaBitQ, RejectsInvalidLifecycleWithoutMutation) {
   EXPECT_THROW(index.Add(-1, vectors.data()), hypervec::HypervecException);
   EXPECT_EQ(index.n_total, original_total);
 }
+
+TEST(IndexIVFRaBitQ, RotatedCacheIsRebuiltAfterRetraining) {
+  auto first = RandomVectors(128, 16, 501);
+  auto second = RandomVectors(128, 16, 502);
+  auto queries = RandomVectors(7, 16, 503);
+  hypervec::IndexIVFRaBitQ reused(16, 4), fresh(16, 4);
+  reused.Train(128, first.data());
+  reused.PrecomputeSearchTables();
+  reused.Train(128, second.data());
+  fresh.Train(128, second.data());
+  reused.Add(128, second.data());
+  fresh.Add(128, second.data());
+  reused.nprobe = fresh.nprobe = 4;
+  std::vector<float> a(35), b(35);
+  std::vector<hypervec::idx_t> ai(35), bi(35);
+  reused.Search(7, queries.data(), 5, a.data(), ai.data());
+  fresh.Search(7, queries.data(), 5, b.data(), bi.data());
+  EXPECT_EQ(a, b);
+  EXPECT_EQ(ai, bi);
+}

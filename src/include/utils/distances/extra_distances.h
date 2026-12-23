@@ -97,6 +97,7 @@ struct VectorDistance {
   VectorDistance(size_t d, float metric_arg) : d(d), metric_arg(metric_arg) {}
 
   static constexpr MetricType metric = mt;
+  static constexpr SIMDLevel simd_level = level;
   static constexpr bool is_similarity = IsSimilarityMetric(mt);
 
   using C =

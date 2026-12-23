@@ -11,6 +11,7 @@
 #include <index/ivf/inverted_list_scanner.h>
 #include <invlists/inverted_lists.h>
 #include <quantization/quantizer.h>
+#include <utils/distances/distances.h>
 #include <utils/distances/extra_distances.h>
 #include <utils/log/assert.h>
 
@@ -28,8 +29,11 @@ template <typename VectorDistanceType>
 class FlatInvertedListScanner final : public InvertedListScanner {
  public:
   FlatInvertedListScanner(MetricType metric, size_t code_size,
-                          VectorDistanceType distance)
+                          VectorDistanceType distance, bool use_batch4)
       : InvertedListScanner(metric, code_size),
+        metric_(metric),
+        use_batch4_(use_batch4),
+        d_(code_size / sizeof(float)),
         distance_(std::move(distance)),
         decoded_(code_size / sizeof(float)) {
     HYPERVEC_THROW_IF_NOT_MSG(
@@ -56,7 +60,50 @@ class FlatInvertedListScanner final : public InvertedListScanner {
     return distance_(query_, decoded_.data());
   }
 
+  void DistancesToCodes(const uint8_t* codes, size_t count,
+                        float* distances) const override {
+    HYPERVEC_THROW_IF_NOT_MSG(
+        query_ != nullptr,
+        "FlatInvertedListScanner: SetQuery must be called before scanning");
+    if (!use_batch4_ ||
+        reinterpret_cast<uintptr_t>(codes) % alignof(float) != 0) {
+      InvertedListScanner::DistancesToCodes(codes, count, distances);
+      return;
+    }
+
+    const float* vectors = reinterpret_cast<const float*>(codes);
+    constexpr SIMDLevel level = VectorDistanceType::simd_level;
+    size_t i = 0;
+    if (metric_ == kMetricL2) {
+      for (; i + 4 <= count; i += 4) {
+        const float* y0 = vectors + (i + 0) * d_;
+        const float* y1 = vectors + (i + 1) * d_;
+        const float* y2 = vectors + (i + 2) * d_;
+        const float* y3 = vectors + (i + 3) * d_;
+        fvec_L2sqr_batch_4<level>(query_, y0, y1, y2, y3, d_,
+                                  distances[i + 0], distances[i + 1],
+                                  distances[i + 2], distances[i + 3]);
+      }
+    } else {
+      for (; i + 4 <= count; i += 4) {
+        const float* y0 = vectors + (i + 0) * d_;
+        const float* y1 = vectors + (i + 1) * d_;
+        const float* y2 = vectors + (i + 2) * d_;
+        const float* y3 = vectors + (i + 3) * d_;
+        fvec_inner_product_batch_4<level>(
+            query_, y0, y1, y2, y3, d_, distances[i + 0], distances[i + 1],
+            distances[i + 2], distances[i + 3]);
+      }
+    }
+    for (; i < count; ++i) {
+      distances[i] = distance_(query_, vectors + i * d_);
+    }
+  }
+
  private:
+  MetricType metric_;
+  bool use_batch4_;
+  size_t d_;
   VectorDistanceType distance_;
   mutable std::vector<float> decoded_;
   const float* query_ = nullptr;
@@ -86,7 +133,7 @@ InvertedListScannerPtr IndexIVFFlat::CreateInvertedListScanner() const {
       [this](auto distance) -> InvertedListScannerPtr {
         using DistanceType = decltype(distance);
         return std::make_unique<FlatInvertedListScanner<DistanceType>>(
-            metric_type, invlists->code_size, std::move(distance));
+            metric_type, invlists->code_size, std::move(distance), use_batch4);
       });
 }
 

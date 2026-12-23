@@ -377,6 +377,7 @@ struct IndexIVF : Index {
 %clearnodefaultctor IndexIVF;
 
 struct IndexIVFFlat : IndexIVF {
+  bool use_batch4;
   IndexIVFFlat(idx_t d, idx_t nlist, MetricType metric = kMetricL2);
 };
 
@@ -389,6 +390,7 @@ struct IndexIVFRaBitQ : IndexIVF {
   IndexIVFRaBitQ(idx_t d, idx_t nlist, uint64_t seed = 1234,
                  int rotation_rounds = 3, MetricType metric = kMetricL2);
   bool by_residual;
+  void PrecomputeSearchTables() const;
 };
 
 struct IndexIVFPQ : IndexIVF {

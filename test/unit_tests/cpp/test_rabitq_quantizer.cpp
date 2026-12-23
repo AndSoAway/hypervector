@@ -204,9 +204,9 @@ TEST(RaBitQQuantizer, LookupMatchesSequentialSumWithUnalignedCodes) {
         }
         const float expected = static_cast<float>(
             std::max(0.0, query_norm + norm - 2.0 * scale * sum));
-        EXPECT_FLOAT_EQ(
+        EXPECT_NEAR(
             quantizer.EstimateSquaredDistanceWithLut(query_norm, code, lut),
-            expected)
+            expected, 1e-4F * (1.0F + std::abs(expected)))
             << "dimension=" << dimension << " pattern=" << int(pattern);
       }
     }
@@ -240,7 +240,7 @@ TEST(RaBitQQuantizer, LookupKeepsInputAndFactorValidation) {
           hypervec::HypervecException);
     }
   }
-  lut[0].fill(std::numeric_limits<double>::quiet_NaN());
+  lut[0].fill(std::numeric_limits<float>::quiet_NaN());
   EXPECT_THROW(quantizer.EstimateSquaredDistanceWithLut(0, code.data(), lut),
                hypervec::HypervecException);
 }
@@ -301,6 +301,30 @@ TEST(RaBitQQuantizer, HandlesZeroVectorsAndRejectsInvalidState) {
   EXPECT_THROW(
       quantizer.EstimateSquaredDistance(rotated.data(), 0.0F, code.data()),
       hypervec::HypervecException);
+}
+
+TEST(RaBitQQuantizer, BatchDistancesMatchScalarWithUnalignedCodesAndTail) {
+  for (hypervec::idx_t d : {6, 64, 512}) {
+    hypervec::RaBitQQuantizer quantizer(d);
+    auto base = MakeVectors(19, d);
+    auto query = MakeVectors(1, d);
+    std::vector<uint8_t> storage(19 * quantizer.CodeSize() + 1);
+    auto* codes = storage.data() + 1;
+    quantizer.Encode(19, base.data(), codes);
+    std::vector<float> rotated(quantizer.RotatedDimension());
+    quantizer.Transform(query.data(), rotated.data());
+    hypervec::RaBitQQuantizer::DistanceLut lut;
+    quantizer.PrepareDistanceLut(rotated.data(), &lut);
+    const float norm = SquaredNorm(query.data(), d);
+    std::vector<float> batch(19);
+    quantizer.EstimateSquaredDistancesWithLut(norm, codes, 19, lut,
+                                              batch.data());
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const float scalar = quantizer.EstimateSquaredDistanceWithLut(
+          norm, codes + i * quantizer.CodeSize(), lut);
+      EXPECT_NEAR(batch[i], scalar, 1e-4F * std::max(1.0F, scalar));
+    }
+  }
 }
 
 }  // namespace

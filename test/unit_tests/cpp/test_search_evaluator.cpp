@@ -12,6 +12,7 @@
 #include <index/hnsw/index_hnsw.h>
 #include <utils/log/exception.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>

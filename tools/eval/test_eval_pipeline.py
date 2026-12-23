@@ -223,6 +223,35 @@ def main():
         assert all(point["recall_at_k"] == 1.0 for point in points)
         assert sweep["index"]["format_name"] == "hnsw_flat"
 
+        # OPQ is a standalone operator with an internal IVF-PQ structure.
+        opq = directory / "opq.index"
+        opq_build_report_path = directory / "opq-build-report.json"
+        run(build_tool, "--input", base, "--output", opq,
+            "--index-type", "opq", "--metric", "l2",
+            "--index-param", "nlist=int:2",
+            "--index-param", "m_pq=int:2",
+            "--index-param", "nbits=int:1",
+            "--index-param", "opq_iterations=int:1",
+            "--index-param", "opq_training_rows=int:0",
+            "--json-output", opq_build_report_path)
+        opq_build_report = json.loads(opq_build_report_path.read_text(encoding="utf-8"))
+        assert opq_build_report["index"]["requested_type"] == "opq"
+        opq_sweep_path = directory / "opq-sweep-report.json"
+        run(eval_tool, "--index", opq, "--queries", queries,
+            "--ground-truth", ground_truth, "--metric", "l2", "--k", 2,
+            "--warmup-runs", 0, "--measured-runs", 1,
+            "--sweep", "nprobe=1,2",
+            "--label", "opq",
+            "--json-output", opq_sweep_path)
+        opq_sweep = json.loads(opq_sweep_path.read_text(encoding="utf-8"))
+        assert opq_sweep["index"]["format_name"] == "opq"
+        assert opq_sweep["index"]["format_tag"] == "IOPQ"
+        assert opq_sweep["index"]["parameter_family"] == "opq"
+        opq_points = opq_sweep["search_sweep"]["points"]
+        assert [point["value"] for point in opq_points] == [1, 2]
+        assert all(0.0 <= point["recall_at_k"] <= 1.0 for point in opq_points)
+        assert all(point["queries_per_second"] > 0 for point in opq_points)
+
         # Provenance: a ground truth must name the base the index was built
         # from; a stale or mismatched file must be rejected.
         gt_prov = directory / "gt.prov"

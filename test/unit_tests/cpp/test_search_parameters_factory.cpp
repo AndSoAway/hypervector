@@ -18,6 +18,7 @@
 #include <index/nsw/index_nsw.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <index/search_parameters_factory.h>
+#include <index/opq/index_opq.h>
 #include <index/opq/vector_transform.h>
 #include <utils/log/exception.h>
 #include <utils/selector/id_selector.h>
@@ -106,6 +107,25 @@ TEST(SearchParametersFactory, CreatesIvfAndLshParameters) {
   ASSERT_NE(lsh_params, nullptr);
   EXPECT_EQ(lsh_params->probe_count, 7U);
   EXPECT_EQ(lsh_params->candidate_limit, 19U);
+}
+
+TEST(SearchParametersFactory, CreatesOpqParameters) {
+  hypervec::OPQIndexOptions options;
+  options.nlist = 4;
+  options.m_pq = 2;
+  options.nbits = 2;
+  hypervec::IndexOPQ opq(4, options);
+  const auto descriptor = hypervec::DescribeSearchParameters(opq);
+  EXPECT_EQ(descriptor.name, "opq");
+  EXPECT_EQ(descriptor.parameter_names,
+            (std::vector<std::string>{"nprobe"}));
+
+  hypervec::SearchConfig config;
+  config.SetInteger("nprobe", 3);
+  auto base = hypervec::CreateSearchParameters(opq, config);
+  auto* params = dynamic_cast<hypervec::IVFSearchParameters*>(base.get());
+  ASSERT_NE(params, nullptr);
+  EXPECT_EQ(params->nprobe, 3);
 }
 
 TEST(SearchParametersFactory, UnwrapsIdMapAndCarriesSelector) {

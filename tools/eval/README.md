@@ -44,7 +44,7 @@ and SHA-256, but cannot independently prove ID order. Keep the base available
 across index save/load: raw vectors are *not* written to compressed index files.
 Only squared L2 and inner product are supported and candidates must be at least
 `k`. Reranking is refused for `id_map` indexes, whose labels are external IDs
-rather than base rows. Useful for PQ, OPQ-PQ, LVQ and IVF-RaBitQ when
+rather than base rows. Useful for PQ, OPQ, LVQ and IVF-RaBitQ when
 approximate distances misorder candidates; it cannot recover a true neighbour
 the index never returned. Exact-storage graph/IVF indexes and DiskANN already
 hold or rerank raw vectors. The base adds roughly `n * d * 4` bytes.

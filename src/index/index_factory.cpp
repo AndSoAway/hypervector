@@ -24,6 +24,7 @@
 #include <quantization/pq/index_ivfpq.h>
 #include <quantization/pq/index_pq.h>
 #include <quantization/rabitq/index_ivf_rabitq.h>
+#include <index/opq/index_opq.h>
 #include <index/opq/opq_matrix.h>
 #include <utils/log/assert.h>
 #include <utils/log/logger.h>
@@ -159,22 +160,24 @@ std::unique_ptr<Index> MakePQ(const IndexConfig& config) {
                                    config.metric_type);
 }
 
-std::unique_ptr<Index> MakeOPQPQ(const IndexConfig& config) {
-  RequireL2(config, "opq_pq");
-  const idx_t m_pq = PositiveIndexParameter(config, "m_pq", 8);
-  const int nbits = PositiveIntParameter(config, "nbits", 8);
-  const int opq_iterations = PositiveIntParameter(config, "opq_iterations", 8);
-  auto opq = std::make_unique<OPQMatrix>(config.dimension, m_pq, nbits);
-  opq->parameters.iterations = opq_iterations;
+std::unique_ptr<Index> MakeOPQ(const IndexConfig& config) {
+  RequireL2(config, "opq");
+  OPQIndexOptions options;
+  options.nlist = PositiveIndexParameter(config, "nlist", 1024);
+  options.m_pq = PositiveIndexParameter(config, "m_pq", 8);
+  options.nbits = PositiveIntParameter(config, "nbits", 8);
+  options.opq_iterations = PositiveIntParameter(config, "opq_iterations", 8);
   const int64_t training_rows =
-      config.GetInteger("opq_training_rows", opq->parameters.max_training_rows);
+      config.GetInteger("opq_training_rows", 16384);
   HYPERVEC_THROW_IF_NOT_MSG(
       training_rows >= 0,
       "index parameter 'opq_training_rows' must be non-negative");
-  opq->parameters.max_training_rows = training_rows;
-  auto pq = std::make_unique<IndexPQ>(config.dimension, m_pq, nbits,
-                                      config.metric_type);
-  return std::make_unique<IndexPreTransform>(std::move(opq), std::move(pq));
+  HYPERVEC_THROW_IF_NOT_MSG(
+      training_rows <= static_cast<int64_t>((std::numeric_limits<idx_t>::max)()),
+      "index parameter 'opq_training_rows' is too large");
+  options.opq_training_rows = static_cast<idx_t>(training_rows);
+  return std::make_unique<IndexOPQ>(config.dimension, options,
+                                    config.metric_type);
 }
 
 std::unique_ptr<Index> MakeLVQ(const IndexConfig& config) {
@@ -435,10 +438,11 @@ void RegisterBuiltins(IndexRegistry* registry) {
       MakeDiskANN);
   registry->Register({"flat", {"IndexFlat"}, {}}, MakeFlat);
   registry->Register({"pq", {"IndexPQ"}, {"m_pq", "nbits"}}, MakePQ);
-  registry->Register({"opq_pq",
-                      {"opqpq", "IndexOPQPQ"},
-                      {"m_pq", "nbits", "opq_iterations", "opq_training_rows"}},
-                     MakeOPQPQ);
+  registry->Register({"opq",
+                      {"IndexOPQ"},
+                      {"nlist", "m_pq", "nbits", "opq_iterations",
+                       "opq_training_rows"}},
+                     MakeOPQ);
   registry->Register({"lvq", {"IndexLVQ"}, {"nlocal", "nbits"}}, MakeLVQ);
   registry->Register(
       {"ivf_flat", {"ivf", "ivfflat", "IndexIVFFlat"}, {"nlist"}}, MakeIVFFlat);

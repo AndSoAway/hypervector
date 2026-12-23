@@ -42,6 +42,7 @@ set(HYPERVEC_SRC
   index/hnsw/hnsw_graph_storage.cpp
   persistence/opq_lsh_io.cpp
   index/lsh/index_lsh.cpp
+  index/opq/index_opq.cpp
   index/opq/opq_matrix.cpp
   index/opq/vector_transform.cpp
   index/pretransform/index_pre_transform.cpp
@@ -130,6 +131,7 @@ set(HYPERVEC_HEADERS
   include/index/hnsw/hnsw_graph_storage.h
   include/utils/structures/span.h
   include/index/lsh/index_lsh.h
+  include/index/opq/index_opq.h
   include/index/opq/opq_matrix.h
   include/index/opq/vector_transform.h
   include/index/pretransform/index_pre_transform.h

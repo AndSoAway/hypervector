@@ -14,6 +14,7 @@
 #include <index/nndescent/index_nndescent.h>
 #include <index/nsg/index_nsg.h>
 #include <index/nsw/index_nsw.h>
+#include <index/opq/index_opq.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <index/search_parameters_factory.h>
 #include <utils/log/assert.h>
@@ -45,6 +46,9 @@ const Index& ResolveSearchIndex(const Index& index) {
           "cannot create search parameters for an empty IndexIDMap");
       current = mapped->index;
       continue;
+    }
+    if (dynamic_cast<const IndexOPQ*>(current) != nullptr) {
+      return *current;
     }
     if (const auto* transformed =
             dynamic_cast<const IndexPreTransform*>(current)) {
@@ -318,6 +322,9 @@ SearchParameterDescriptor DescribeSearchParameters(const Index& index) {
   if (dynamic_cast<const IndexLSH*>(&target) != nullptr) {
     return {"lsh", {"candidate_limit", "min_table_hits", "probe_count", "score_filter_replica_bytes", "use_score_filter"}};
   }
+  if (dynamic_cast<const IndexOPQ*>(&target) != nullptr) {
+    return {"opq", {"nprobe"}};
+  }
   if (dynamic_cast<const IndexIVF*>(&target) != nullptr) {
     return {"ivf", {"nprobe"}};
   }
@@ -344,6 +351,9 @@ std::unique_ptr<SearchParameters> CreateSearchParameters(
   }
   if (dynamic_cast<const IndexLSH*>(&target) != nullptr) {
     return MakeLshParameters(config);
+  }
+  if (const auto* opq = dynamic_cast<const IndexOPQ*>(&target)) {
+    return MakeIvfParameters(opq->Ivf(), config);
   }
   if (const auto* ivf = dynamic_cast<const IndexIVF*>(&target)) {
     return MakeIvfParameters(*ivf, config);

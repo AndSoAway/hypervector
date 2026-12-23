@@ -25,6 +25,7 @@
 #include <quantization/pq/index_ivfpq.h>
 #include <quantization/pq/index_pq.h>
 #include <quantization/rabitq/index_ivf_rabitq.h>
+#include <index/opq/index_opq.h>
 #include <index/opq/opq_matrix.h>
 #include <utils/log/exception.h>
 #include <utils/selector/id_selector.h>
@@ -149,14 +150,14 @@ TEST(IndexRegistry, ListsAllBuiltInIndexesDeterministically) {
                        "diskann", "flat", "hnsw_flat", "hnsw_lvq", "hnsw_pq",
                        "ivf_flat", "ivf_lvq", "ivf_pq", "ivf_rabitq", "lsh",
                        "lvq", "nn_descent_flat", "nsg_flat", "nsw_flat",
-                       "opq_pq", "pq"}));
+                       "opq", "pq"}));
 }
 
 TEST(IndexRegistry, CreatesEveryBuiltInIndex) {
   ExpectBuiltIn<hypervec::IndexDiskANN>("diskann");
   ExpectBuiltIn<hypervec::IndexFlat>("flat");
   ExpectBuiltIn<hypervec::IndexPQ>("pq");
-  ExpectBuiltIn<hypervec::IndexPreTransform>("opq_pq");
+  ExpectBuiltIn<hypervec::IndexOPQ>("opq");
   ExpectBuiltIn<hypervec::IndexLVQ>("lvq");
   ExpectBuiltIn<hypervec::IndexIVFFlat>("ivf_flat");
   ExpectBuiltIn<hypervec::IndexIVFPQ>("ivf_pq");
@@ -234,24 +235,29 @@ TEST(IndexRegistry, AppliesAlgorithmParameters) {
   EXPECT_EQ(rabitq->rabitq->Seed(), 19U);
   EXPECT_EQ(rabitq->rabitq->RotationRounds(), 4);
 
-  hypervec::IndexConfig opq_config("opq_pq", 12);
-  opq_config.SetInteger("m_pq", 3)
+  hypervec::IndexConfig opq_config("opq", 12);
+  opq_config.SetInteger("nlist", 5)
+      .SetInteger("m_pq", 3)
       .SetInteger("nbits", 4)
       .SetInteger("opq_iterations", 5)
       .SetInteger("opq_training_rows", 1024);
   auto opq_base = hypervec::CreateIndex(opq_config);
-  auto* opq_index = dynamic_cast<hypervec::IndexPreTransform*>(opq_base.get());
+  auto* opq_index = dynamic_cast<hypervec::IndexOPQ*>(opq_base.get());
   ASSERT_NE(opq_index, nullptr);
-  auto* opq = dynamic_cast<hypervec::OPQMatrix*>(opq_index->transform.get());
-  auto* opq_pq = dynamic_cast<hypervec::IndexPQ*>(opq_index->index.get());
-  ASSERT_NE(opq, nullptr);
-  ASSERT_NE(opq_pq, nullptr);
-  EXPECT_EQ(opq->subquantizer_count, 3);
-  EXPECT_EQ(opq->nbits, 4);
-  EXPECT_EQ(opq->parameters.iterations, 5);
-  EXPECT_EQ(opq->parameters.max_training_rows, 1024);
-  EXPECT_EQ(opq_pq->pq.M, 3);
-  EXPECT_EQ(opq_pq->pq.nbits, 4);
+  const auto& opq_options = opq_index->Options();
+  EXPECT_EQ(opq_options.nlist, 5);
+  EXPECT_EQ(opq_options.m_pq, 3);
+  EXPECT_EQ(opq_options.nbits, 4);
+  EXPECT_EQ(opq_options.opq_iterations, 5);
+  EXPECT_EQ(opq_options.opq_training_rows, 1024);
+  EXPECT_EQ(opq_index->Rotation().subquantizer_count, 3);
+  EXPECT_EQ(opq_index->Rotation().nbits, 4);
+  EXPECT_EQ(opq_index->Rotation().parameters.iterations, 5);
+  EXPECT_EQ(opq_index->Rotation().parameters.max_training_rows, 1024);
+  EXPECT_EQ(opq_index->Ivf().nlist, 5);
+  EXPECT_EQ(opq_index->Ivf().pq.M, 3);
+  EXPECT_EQ(opq_index->Ivf().pq.nbits, 4);
+  EXPECT_FALSE(opq_index->Ivf().by_residual);
 
   hypervec::IndexConfig hnsw_config("hnsw_flat", 12);
   hnsw_config.SetInteger("m_hnsw", 11)
@@ -325,10 +331,10 @@ TEST(IndexRegistry, ResolvesAliasesCaseInsensitively) {
   auto lsh = hypervec::CreateIndex(lsh_config);
   EXPECT_NE(dynamic_cast<hypervec::IndexLSH*>(lsh.get()), nullptr);
 
-  hypervec::IndexConfig opq_config("InDeXoPqPq", 4);
+  hypervec::IndexConfig opq_config("InDeXoPq", 4);
   opq_config.SetInteger("m_pq", 2).SetInteger("nbits", 2);
   auto opq = hypervec::CreateIndex(opq_config);
-  EXPECT_NE(dynamic_cast<hypervec::IndexPreTransform*>(opq.get()), nullptr);
+  EXPECT_NE(dynamic_cast<hypervec::IndexOPQ*>(opq.get()), nullptr);
 
   hypervec::IndexConfig rabitq_config("InDeXiVfRaBiTq", 4);
   rabitq_config.SetInteger("nlist", 2);
@@ -447,14 +453,18 @@ TEST(IndexRegistry, RejectsInvalidBuiltInConfigurations) {
   EXPECT_THROW(hypervec::CreateIndex(bad_pq), hypervec::HypervecException);
 
   EXPECT_THROW(hypervec::CreateIndex(hypervec::IndexConfig(
-                   "opq_pq", 4, hypervec::kMetricInnerProduct)),
+                   "opq", 4, hypervec::kMetricInnerProduct)),
                hypervec::HypervecException);
-  hypervec::IndexConfig bad_opq("opq_pq", 4);
+  hypervec::IndexConfig bad_opq("opq", 4);
+  bad_opq.SetInteger("nlist", 0);
+  EXPECT_THROW(hypervec::CreateIndex(bad_opq), hypervec::HypervecException);
+  bad_opq = hypervec::IndexConfig("opq", 4);
   bad_opq.SetInteger("m_pq", 3);
   EXPECT_THROW(hypervec::CreateIndex(bad_opq), hypervec::HypervecException);
-  bad_opq = hypervec::IndexConfig("opq_pq", 4);
+  bad_opq = hypervec::IndexConfig("opq", 4);
   bad_opq.SetInteger("opq_iterations", 0);
   EXPECT_THROW(hypervec::CreateIndex(bad_opq), hypervec::HypervecException);
+  EXPECT_FALSE(hypervec::GetIndexRegistry().Contains("opq_pq"));
 
   EXPECT_THROW(hypervec::CreateIndex(
                    hypervec::IndexConfig("ivf_flat", 4, hypervec::kMetricL1)),

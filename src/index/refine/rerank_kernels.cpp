@@ -16,11 +16,18 @@
 #include <index/refine/rerank_kernels.h>
 #include <utils/common/platform_macros.h>
 
+#ifndef THE_SIMD_LEVEL
+#define THE_SIMD_LEVEL SIMDLevel::NONE
+#define HYPERVEC_RERANK_BASELINE_TU 1
+#else
+#define HYPERVEC_RERANK_BASELINE_TU 0
+#endif
+
 namespace hypervec {
 namespace rerank_kernels {
 namespace {
 
-#if !defined(__AVX2__)
+#if HYPERVEC_RERANK_BASELINE_TU
 PartialL2sqrBoundedFn SelectPartialL2sqrBounded() {
 #if defined(__x86_64__) && defined(COMPILE_SIMD_AVX2)
   // dd build: the AVX2 specialization lives in hypervec_avx2_kernels.
@@ -33,10 +40,6 @@ PartialL2sqrBoundedFn SelectPartialL2sqrBounded() {
 #endif
 
 }  // namespace
-
-#ifndef THE_SIMD_LEVEL
-#define THE_SIMD_LEVEL SIMDLevel::NONE
-#endif
 
 // Block size for the early-exit granularity: large enough to amortize the
 // bound check, small enough to prune early on clearly losing candidates.
@@ -72,7 +75,7 @@ float PartialL2sqrBounded<THE_SIMD_LEVEL>(const float* x, const float* y,
 }
 HYPERVEC_PRAGMA_IMPRECISE_FUNCTION_END
 
-#if !defined(__AVX2__)
+#if HYPERVEC_RERANK_BASELINE_TU
 // Defined only in the baseline TU: the -mavx2 kernels TU compiles this
 // source too and must not re-emit the (non-template) resolver symbol.
 PartialL2sqrBoundedFn ResolvePartialL2sqrBounded() {

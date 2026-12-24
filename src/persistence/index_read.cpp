@@ -10,6 +10,8 @@
 
 #include <quantization/rabitq/index_ivf_rabitq.h>
 #include <index/diskann/index_diskann.h>
+#include <index/nsg/index_nsg.h>
+#include <index/nsw/index_nsw.h>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -45,6 +47,8 @@
 
 namespace hypervec {
 std::unique_ptr<Index> ReadNNDescentBody(const Index&, IOReader*);
+std::unique_ptr<Index> ReadNSWFlatBody(const Index&, IOReader*);
+std::unique_ptr<Index> ReadNSGFlatBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadLSHBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadPreTransformBody(const Index&, IOReader*, int);
 
@@ -170,6 +174,18 @@ static Index* ReadIndexImpl(IOReader* f, int io_flags) {
     read_index_header(header, f);
     return ReadNNDescentBody(header, f).release();
   }
+  if (h == fourcc("INSf")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return ReadNSWFlatBody(header, f).release();
+  }
+
+  if (h == fourcc("INGf")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return ReadNSGFlatBody(header, f).release();
+  }
+
 
   if (h == fourcc("ILSh") || h == fourcc("IPTr")) {
     IndexFlat header;

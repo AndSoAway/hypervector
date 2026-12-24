@@ -152,6 +152,13 @@ struct Index {
   virtual void Train(idx_t n, const float* x, idx_t n_train_q,
                      const float* xq_train);
 
+  /** Train an empty index and add its initial dataset in one operation. */
+  virtual void Build(idx_t n, const float* x);
+
+  /** Query-aware Build variant. */
+  virtual void Build(idx_t n, const float* x, idx_t n_train_q,
+                     const float* xq_train);
+
   virtual void TrainEx(idx_t n, const void* x, NumericType numeric_type) {
     if (numeric_type == NumericType::kFloat32) {
       Train(n, static_cast<const float*>(x));
@@ -167,6 +174,18 @@ struct Index {
    * blocksize_add and calls add_core.
    * @param n      number of vectors
    * @param x      input matrix, size n * d
+   */
+  virtual void BuildEx(idx_t n, const void* x, NumericType numeric_type) {
+    if (numeric_type == NumericType::kFloat32) {
+      Build(n, static_cast<const float*>(x));
+    } else {
+      HYPERVEC_THROW_MSG("Index::Build: unsupported numeric type");
+    }
+  }
+
+  /** Add n vectors of dimension d to the index.
+   *
+   * Vectors are implicitly assigned labels n_total .. n_total + n - 1
    */
   virtual void Add(idx_t n, const float* x) = 0;
 

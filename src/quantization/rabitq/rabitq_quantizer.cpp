@@ -380,4 +380,83 @@ std::unique_ptr<DistanceComputer> RaBitQQuantizer::CreateDistanceComputerImpl(
   return std::make_unique<RaBitQDistanceComputer>(*this, std::move(store));
 }
 
+void RaBitQQuantizer::PrepareSimdQuery(const float* rotated_query,
+                                       SimdQueryContext* ctx) const {
+  HYPERVEC_THROW_IF_NOT_MSG(rotated_query != nullptr && ctx != nullptr,
+                            "RaBitQQuantizer::PrepareSimdQuery: null pointer");
+
+  // ==== POPCOUNT 路径 prepare：4-bit SQ 量化 + 位平面重排 ====
+  // 契约（rabitq_kernels.h）：4 个平面 word 连续，每平面
+  // (bit_bytes_+7)/8 个 uint64 words，尾 word 零填充以屏蔽码侧越界位。
+  const size_t total_words = (bit_bytes_ + 7) / 8;
+
+  float v_min = rotated_query[0], v_max = rotated_query[0];
+  for (size_t i = 0; i < rotated_dimension_; ++i) {
+    v_min = (rotated_query[i] < v_min) ? rotated_query[i] : v_min;
+    v_max = (rotated_query[i] > v_max) ? rotated_query[i] : v_max;
+  }
+  const float delta = (v_max - v_min) / 15.0F;
+  const float inv_delta = (delta > 1e-12F) ? 1.0F / delta : 0.0F;
+  ctx->sq_v_min = v_min;
+  ctx->sq_delta = delta;
+
+  // 第一遍：SQ 量化值平铺循环（round+clamp+求和，无内嵌位操作，
+  // 标量管线友好；微基准 SQ 区间退化时 inv_delta=0 全部落 0 值）
+  ctx->sq_vals.resize(rotated_dimension_);
+  uint64_t sum = 0;
+  for (size_t i = 0; i < rotated_dimension_; ++i) {
+    int sq_val =
+        static_cast<int>(std::round((rotated_query[i] - v_min) * inv_delta));
+    sq_val = (sq_val < 0) ? 0 : (sq_val > 15 ? 15 : sq_val);
+    ctx->sq_vals[i] = static_cast<uint8_t>(sq_val);
+    sum += static_cast<uint64_t>(sq_val);
+  }
+  ctx->sq_sum = static_cast<float>(sum);
+
+  // 第二遍：平面 scatter，外层平面内层维度（每平面 word 顺序本地化）
+  ctx->sq_planes.resize(4 * total_words);
+  std::fill(ctx->sq_planes.begin(), ctx->sq_planes.end(), 0);
+  for (size_t k = 0; k < 4; ++k) {
+    uint64_t* pk = ctx->sq_planes.data() + k * total_words;
+    for (size_t i = 0; i < rotated_dimension_; ++i) {
+      if ((ctx->sq_vals[i] >> k) & 1U) {
+        const size_t byte = i / 8;
+        const size_t word = byte / 8;
+        const size_t shift = (byte % 8) * 8 + (i % 8);
+        pk[word] |= (std::uint64_t{1} << shift);
+      }
+    }
+  }
+  ctx->popcnt_fn = rabitq_kernels::ResolvePopcntStats();
+}
+
+float RaBitQQuantizer::EstimateSquaredDistancePopcnt(
+    float query_norm_squared, const uint8_t* code,
+    const SimdQueryContext& ctx) const {
+  HYPERVEC_THROW_IF_NOT_MSG(
+      code != nullptr,
+      "RaBitQQuantizer::EstimateSquaredDistancePopcnt: null code");
+  const float vector_norm_squared = ReadFactor(code, 0);
+  const float scale = ReadFactor(code, sizeof(float));
+
+  // ==== POPCOUNT 内核：4-bit SQ + AND + POPCNT（rabitq_kernels 分派）====
+  // signed_sum = v_min*(2*ones - d) + delta*cross_sum，
+  //   cross_sum = 2*cross - sum_sq，cross/ones 由分派内核一次性返回。
+  const rabitq_kernels::PopcntStatsFn fn =
+      ctx.popcnt_fn != nullptr ? ctx.popcnt_fn
+                               : rabitq_kernels::ResolvePopcntStats();
+  const rabitq_kernels::PopcntStats stats = fn(
+      code, reinterpret_cast<const uint8_t*>(ctx.sq_planes.data()), bit_bytes_);
+
+  const float cross_sum = 2.0F * static_cast<float>(stats.cross) - ctx.sq_sum;
+  const float signed_sum =
+      ctx.sq_v_min * (2.0F * static_cast<float>(stats.ones) -
+                      static_cast<float>(rotated_dimension_)) +
+      ctx.sq_delta * cross_sum;
+
+  const float estimated =
+      query_norm_squared + vector_norm_squared - 2.0F * scale * signed_sum;
+  return std::max(0.0F, estimated);
+}
+
 }  // namespace hypervec

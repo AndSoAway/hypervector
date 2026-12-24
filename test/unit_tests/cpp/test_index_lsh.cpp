@@ -235,3 +235,44 @@ TEST(IndexLSH, ValidatesOptionsMetricsAndInputs) {
   EXPECT_THROW(index.Reconstruct(1, vector.data()),
                hypervec::HypervecException);
 }
+
+TEST(IndexLSH, ParallelBulkAddAndRestoreMatchExactSearch) {
+  constexpr hypervec::idx_t kCount = 8192;
+  constexpr size_t kDim = 8;
+  std::vector<float> database(static_cast<size_t>(kCount) * kDim);
+  uint32_t state = 0x12345678U;
+  for (float& value : database) {
+    state = state * 1664525U + 1013904223U;
+    value = static_cast<float>(state % 2001U) / 2001.0F;
+  }
+  std::vector<float> queries = {database[0], database[1], database[2],
+                                database[3], database[kDim * 777],
+                                database[kDim * 777 + 1], database[kDim * 777 + 2],
+                                database[kDim * 777 + 3]};
+  hypervec::IndexFlatIP expected(static_cast<int>(kDim));
+  expected.Add(kCount, database.data());
+
+  hypervec::IndexLSH index(static_cast<int>(kDim),
+                           hypervec::kMetricInnerProduct, ExhaustiveOptions());
+  index.Add(kCount, database.data());
+  ExpectSameSearch(expected, index, queries, 5);
+
+  hypervec::VectorIOWriter writer;
+  hypervec::WriteIndex(&index, &writer);
+  hypervec::VectorIOReader reader;
+  reader.data = writer.data;
+  std::unique_ptr<hypervec::Index> restored_base =
+      hypervec::ReadIndexUp(&reader);
+  ASSERT_NE(restored_base, nullptr);
+  EXPECT_EQ(restored_base->n_total, kCount);
+  ExpectSameSearch(expected, *restored_base, queries, 5);
+
+  // The large batch takes the parallel path; a bad vector must still abort
+  // transactionally and leave the existing buckets untouched.
+  std::vector<float> invalid(static_cast<size_t>(kCount) * kDim, 1.0F);
+  invalid[kDim * 7000 + 3] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_THROW(index.Add(kCount, invalid.data()), hypervec::HypervecException);
+  EXPECT_EQ(index.n_total, kCount);
+  EXPECT_EQ(index.CodeStore().Size(), kCount);
+  ExpectSameSearch(expected, index, queries, 5);
+}

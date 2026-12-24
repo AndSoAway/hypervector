@@ -12,6 +12,14 @@ project(hypervec VERSION 1.0.0)
 # =============================================================================
 
 set(HYPERVEC_SRC
+  eval/exact_ground_truth.cpp
+  eval/search_evaluator.cpp
+  eval/semantic_metric.cpp
+  eval/vector_dataset.cpp
+  index/index_factory.cpp
+  index/search_parameters_factory.cpp
+  index/refine/index_rerank.cpp
+  index/refine/rerank_kernels.cpp
   index/graph/graph_searcher.cpp
   index/graph/graph_storage.cpp
   index/graph/graph_validation.cpp
@@ -91,6 +99,14 @@ set(HYPERVEC_SRC
 )
 
 set(HYPERVEC_HEADERS
+  include/eval/exact_ground_truth.h
+  include/eval/search_evaluator.h
+  include/eval/semantic_metric.h
+  include/eval/vector_dataset.h
+  include/index/index_factory.h
+  include/index/search_parameters_factory.h
+  include/index/refine/index_rerank.h
+  include/index/refine/rerank_kernels.h
   include/index/graph/graph_searcher.h
   include/index/graph/graph_storage.h
   include/index/graph/graph_validation.h

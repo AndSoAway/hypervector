@@ -32,6 +32,7 @@ option(HYPERVEC_ENABLE_C_API "Build C API." OFF)
 option(HYPERVEC_ENABLE_EXTRAS "Build extras like benchmarks and demos" OFF)
 option(HYPERVEC_USE_LTO "Enable Link-Time optimization" OFF)
 option(HYPERVEC_ENABLE_BM25_ANALYZER "Enable cppjieba-based Chinese analyzer" ON)
+option(HYPERVEC_ENABLE_EVAL "Build the hypervec_eval command-line tools" OFF)
 
 if(HYPERVEC_ENABLE_BM25_ANALYZER)
   set(HYPERVEC_BM25_DICT_INSTALL_DIR
@@ -45,12 +46,16 @@ if(HYPERVEC_ENABLE_PYTHON)
   add_subdirectory(src/python)
 endif()
 
+# CTest must be included before subdirectories that register tests.
+include(CTest)
+
+if(HYPERVEC_ENABLE_EVAL)
+  add_subdirectory(tools/eval)
+endif()
+
 if(HYPERVEC_ENABLE_EXTRAS)
   add_subdirectory(test/examples/cpp)
 endif()
-
-# CTest must be included in the top level to enable make test target.
-include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(test/unit_tests)
   if(NOT HYPERVEC_UNIT_TESTS_ONLY)

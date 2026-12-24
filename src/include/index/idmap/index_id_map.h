@@ -27,11 +27,25 @@ struct IndexIDMap : Index {
   /// if the id Translator should be built
   bool maintain_rev_map = true;
 
+  /// whether index is deleted by the destructor (matches factory ownership)
+  bool own_fields = false;
+
   explicit IndexIDMap(Index* index);
+  ~IndexIDMap() override;
 
   idx_t to_internal(idx_t id) const;
 
   idx_t from_internal(idx_t id) const;
+
+  void Train(idx_t n, const float* x) override;
+
+  void Train(idx_t n, const float* x, idx_t n_train_q,
+             const float* xq_train) override;
+
+  void Build(idx_t n, const float* x) override;
+
+  void Build(idx_t n, const float* x, idx_t n_train_q,
+             const float* xq_train) override;
 
   void Add(idx_t n, const float* x) override;
 

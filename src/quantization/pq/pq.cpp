@@ -256,7 +256,7 @@ void ProductQuantizer::ComputeCodes(idx_t n, const float* x,
 
   std::vector<std::pair<int, std::exception_ptr>> exceptions;
 
-#pragma omp parallel
+#pragma omp parallel if (n > 1)
   {
     std::vector<float> scratch(static_cast<size_t>(ksub));
 

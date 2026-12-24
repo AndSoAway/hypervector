@@ -9,6 +9,7 @@
 #pragma once
 
 #include <quantization/quantizer.h>
+#include <quantization/rabitq/rabitq_kernels.h>
 
 #include <array>
 #include <cstddef>
@@ -65,11 +66,41 @@ class RaBitQQuantizer final : public Quantizer {
 
   /** Prepare per-query signed sums once instead of revisiting every float for
    * every code in an inverted list. A nibble also handles padded dimensions. */
-  using DistanceLut = std::vector<std::array<double, 16>>;
+  using DistanceLut = std::vector<std::array<float, 16>>;
   void PrepareDistanceLut(const float* rotated_query, DistanceLut* lut) const;
   float EstimateSquaredDistanceWithLut(float query_norm_squared,
                                        const uint8_t* code,
                                        const DistanceLut& lut) const;
+
+  /** Estimate a contiguous batch of codes. The persisted-index reader and
+   * encoder validate correction factors before codes reach this hot path, so
+   * the batch kernel validates its shared inputs once and overlaps four
+   * independent LUT streams. */
+  void EstimateSquaredDistancesWithLut(float query_norm_squared,
+                                       const uint8_t* codes, size_t count,
+                                       const DistanceLut& lut,
+                                       float* distances) const;
+
+  /** POPCOUNT 查询上下文：把变换后查询 4-bit SQ 量化并按位平面重排，
+   *  扫描码表时与 1-bit sign 码做 AND + POPCNT，绕开 LUT 的 16 次双精度
+   *  查表/字节（faiss RaBitQ qb>0 路径同思路，vsag rabitq_simd 同构）。*/
+  struct SimdQueryContext {
+    // ==== POPCOUNT 路径：4-bit SQ 位平面 + popcount（faiss RaBitQ 同思路）====
+    std::vector<uint8_t> sq_vals;  // SQ 中间值，prepare 两遍循环间缓存
+    std::vector<uint64_t> sq_planes;  // 4 个位平面 word 连续，尾 word 零填充
+    float sq_v_min = 0.0F;            // SQ 最小值
+    float sq_delta = 0.0F;            // SQ 步长
+    float sq_sum = 0.0F;              // Σ quantized values
+    rabitq_kernels::PopcntStatsFn popcnt_fn = nullptr;  // prepare 时锁定
+  };
+  void PrepareSimdQuery(const float* rotated_query,
+                        SimdQueryContext* ctx) const;
+  /** POPCOUNT 路径：4-bit SQ 位平面 + AND + POPCNT。
+   *  硬件指令经 rabitq_kernels 分派（x86→POPCNT，aarch64→VCNT，
+   *  老平台→SWAR 回退），目标平台 Kunpeng-920 / S5000C / Hygon C86 均原生。*/
+  float EstimateSquaredDistancePopcnt(float query_norm_squared,
+                                      const uint8_t* code,
+                                      const SimdQueryContext& ctx) const;
 
  protected:
   void TrainImpl(idx_t count, const float* vectors) override;

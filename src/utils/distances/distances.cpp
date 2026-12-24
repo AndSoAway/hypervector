@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #ifdef __AVX2__
 #include <immintrin.h>
@@ -815,9 +816,31 @@ void knn_inner_product(const float* x, const float* y, size_t d, size_t nx,
     return;
   }
 
-  Run_search_inner_product r;
-  dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricInnerProduct, sel, r, x,
-                             y, d, nx, ny);
+  // The linked OpenBLAS build (r0.3.15 here) is compiled SINGLE_THREADED, so
+  // exhaustive_*_blas runs its gemm/post/heap stages on one core even when
+  // the caller enabled more OpenMP threads. Split the query dimension into
+  // per-thread slices; each slice runs the complete single-threaded BLAS
+  // path over disjoint result rows (ids stay global, so no fixup needed).
+  // With a genuinely multi-threaded BLAS the slices simply share its pool.
+  const int max_threads = omp_get_max_threads();
+  if (!sel && nx >= (size_t)distance_compute_blas_threshold &&
+      max_threads > 1) {
+#pragma omp parallel for schedule(static) num_threads(max_threads)
+    for (int64_t slice = 0; slice < max_threads; ++slice) {
+      const int64_t lo = nx * slice / max_threads;
+      const int64_t hi = nx * (slice + 1) / max_threads;
+      if (hi > lo) {
+        Run_search_inner_product r;
+        dispatch_knn_ResultHandler(hi - lo, vals + lo * k, ids + lo * k, k,
+                                   kMetricInnerProduct, nullptr, r, x + lo * d,
+                                   y, d, hi - lo, ny);
+      }
+    }
+  } else {
+    Run_search_inner_product r;
+    dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricInnerProduct, sel, r,
+                               x, y, d, nx, ny);
+  }
 
   if (imin != 0) {
     for (size_t i = 0; i < nx * k; i++) {
@@ -851,9 +874,33 @@ void knn_L2sqr(const float* x, const float* y, size_t d, size_t nx, size_t ny,
     return;
   }
 
-  Run_search_L2sqr r;
-  dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricL2, sel, r, x, y, d, nx,
-                             ny, y_norm2);
+  // Same single-threaded-BLAS workaround as knn_inner_product, with the
+  // y_norms precomputed once instead of once per slice.
+  const int max_threads = omp_get_max_threads();
+  if (!sel && nx >= (size_t)distance_compute_blas_threshold &&
+      max_threads > 1) {
+    std::unique_ptr<float[]> computed_norms;
+    if (!y_norm2) {
+      computed_norms.reset(new float[ny]);
+      fvec_norms_L2sqr(computed_norms.get(), y, d, ny);
+      y_norm2 = computed_norms.get();
+    }
+#pragma omp parallel for schedule(static) num_threads(max_threads)
+    for (int64_t slice = 0; slice < max_threads; ++slice) {
+      const int64_t lo = nx * slice / max_threads;
+      const int64_t hi = nx * (slice + 1) / max_threads;
+      if (hi > lo) {
+        Run_search_L2sqr r;
+        dispatch_knn_ResultHandler(hi - lo, vals + lo * k, ids + lo * k, k,
+                                   kMetricL2, nullptr, r, x + lo * d, y, d,
+                                   hi - lo, ny, y_norm2);
+      }
+    }
+  } else {
+    Run_search_L2sqr r;
+    dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricL2, sel, r, x, y, d,
+                               nx, ny, y_norm2);
+  }
 
   if (imin != 0) {
     for (size_t i = 0; i < nx * k; i++) {

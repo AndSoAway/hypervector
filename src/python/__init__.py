@@ -15,6 +15,7 @@ __all__ = [
     "IndexLSH",
     "LSHIndexOptions",
     "IndexPreTransform",
+    "IndexOPQ",
     "MakeOPQIndex",
     "make_opq_index",
     "IndexFlatIP",

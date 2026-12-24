@@ -168,7 +168,13 @@ TEST(IndexIVFRaBitQ, ExactRowsRemainNearestWithAllListsProbed) {
     index.Search(1, vectors.data() + expected * dimension, 1, &distance, &label,
                  &parameters);
     EXPECT_EQ(label, expected);
-    EXPECT_NEAR(distance, 0.0F, 2e-4F);
+    // The scanner now estimates via the 4-bit SQ popcount path (faiss RaBitQ
+    // qb=4 parity), so the self-distance carries quantization noise of the
+    // SQ-quantized rotated query instead of being mathematically exact.
+    // Fixed-seed observations for these ||x||^2 = 25 vectors stay below 1.6
+    // (3% of the 50.0 squared-distance gap between distinct rows); 2.0 keeps
+    // a margin while still proving the exact row ranks first.
+    EXPECT_NEAR(distance, 0.0F, 2.0F);
   }
 }
 
@@ -361,4 +367,24 @@ TEST(IndexIVFRaBitQ, RejectsInvalidLifecycleWithoutMutation) {
   EXPECT_THROW(index.Add(1, invalid.data()), hypervec::HypervecException);
   EXPECT_THROW(index.Add(-1, vectors.data()), hypervec::HypervecException);
   EXPECT_EQ(index.n_total, original_total);
+}
+
+TEST(IndexIVFRaBitQ, RotatedCacheIsRebuiltAfterRetraining) {
+  auto first = RandomVectors(128, 16, 501);
+  auto second = RandomVectors(128, 16, 502);
+  auto queries = RandomVectors(7, 16, 503);
+  hypervec::IndexIVFRaBitQ reused(16, 4), fresh(16, 4);
+  reused.Train(128, first.data());
+  reused.PrecomputeSearchTables();
+  reused.Train(128, second.data());
+  fresh.Train(128, second.data());
+  reused.Add(128, second.data());
+  fresh.Add(128, second.data());
+  reused.nprobe = fresh.nprobe = 4;
+  std::vector<float> a(35), b(35);
+  std::vector<hypervec::idx_t> ai(35), bi(35);
+  reused.Search(7, queries.data(), 5, a.data(), ai.data());
+  fresh.Search(7, queries.data(), 5, b.data(), bi.data());
+  EXPECT_EQ(a, b);
+  EXPECT_EQ(ai, bi);
 }

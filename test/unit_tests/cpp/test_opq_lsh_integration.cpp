@@ -1,6 +1,7 @@
 /* Copyright (c) 2024 HyperVec Authors. Licensed under Mulan PSL v2. */
 #include <gtest/gtest.h>
 #include <index/lsh/index_lsh.h>
+#include <index/opq/index_opq.h>
 #include <index/opq/opq_matrix.h>
 #include <index/flat/index_flat.h>
 #include <persistence/index_io.h>
@@ -16,28 +17,56 @@ TEST(OPQIntegration, RoutedSearchMatchesWrapperBeforeAndAfterReload) {
   for (size_t i = 0; i < data.size(); ++i)
     data[i] = std::sin(float(i) * 0.17f) + std::cos(float(i) * 0.31f);
   for (int bits : {2, 8}) {
-    auto source = hypervec::MakeRoutedOPQ(d, 4, bits, 4);
-    auto* rotation = dynamic_cast<hypervec::OPQMatrix*>(source->transform.get());
-    rotation->parameters.iterations = 2;
-    rotation->parameters.pq_parameters.niter = 3;
-    source->Train(n, data.data());
-    source->Add(n, data.data());
+    hypervec::OPQIndexOptions options;
+    options.nlist = 4;
+    options.m_pq = 4;
+    options.nbits = bits;
+    options.opq_iterations = 2;
+    options.opq_training_rows = 16384;
+    options.pq_parameters.niter = 3;
+    hypervec::IndexOPQ source(d, options);
+    ASSERT_NE(dynamic_cast<const hypervec::OPQMatrix*>(source.transform.get()),
+              nullptr);
+    ASSERT_NE(dynamic_cast<const hypervec::IndexIVFPQ*>(source.index.get()),
+              nullptr);
+    EXPECT_FALSE(source.Ivf().by_residual);
+    source.Train(n, data.data());
+    source.Add(n, data.data());
+
     hypervec::VectorIOWriter writer;
-    hypervec::WriteIndex(source.get(), &writer);
+    hypervec::WriteIndex(&source, &writer);
     hypervec::VectorIOReader reader;
     reader.data = writer.data;
     auto loaded = hypervec::ReadIndexUp(&reader);
+    auto* loaded_opq = dynamic_cast<hypervec::IndexOPQ*>(loaded.get());
+    ASSERT_NE(loaded_opq, nullptr);
+    const auto& loaded_options = loaded_opq->Options();
+    EXPECT_EQ(loaded_options.nlist, options.nlist);
+    EXPECT_EQ(loaded_options.m_pq, options.m_pq);
+    EXPECT_EQ(loaded_options.nbits, options.nbits);
+    EXPECT_EQ(loaded_options.opq_iterations, options.opq_iterations);
+    EXPECT_EQ(loaded_options.opq_training_rows, options.opq_training_rows);
+    EXPECT_EQ(loaded_options.pq_parameters.niter,
+              options.pq_parameters.niter);
+    EXPECT_EQ(loaded_opq->fourcc(), hypervec::fourcc("IOPQ"));
+    EXPECT_EQ(loaded->n_total, source.n_total);
+    EXPECT_EQ(loaded->d, source.d);
+
     hypervec::IDSelectorRange selector(10, 220);
-    hypervec::IVFSearchParameters options;
-    options.nprobe = 4;
-    for (const hypervec::Index* index : {static_cast<const hypervec::Index*>(source.get()), static_cast<const hypervec::Index*>(loaded.get())}) {
+    hypervec::IVFSearchParameters params;
+    params.nprobe = 4;
+    for (const hypervec::IndexOPQ* index : {&source, loaded_opq}) {
       for (hypervec::idx_t queries : {1, 7}) {
         for (bool filtered : {false, true}) {
-          options.sel = filtered ? &selector : nullptr;
+          params.sel = filtered ? &selector : nullptr;
           std::vector<float> expected(queries * k), actual(queries * k);
-          std::vector<hypervec::idx_t> expected_ids(queries * k), actual_ids(queries * k);
-          index->Search(queries, data.data(), k, expected.data(), expected_ids.data(), &options);
-          hypervec::SearchOPQ(*index, queries, data.data(), k, actual.data(), actual_ids.data(), &options);
+          std::vector<hypervec::idx_t> expected_ids(queries * k),
+              actual_ids(queries * k);
+          index->IndexPreTransform::Search(queries, data.data(), k,
+                                           expected.data(), expected_ids.data(),
+                                           &params);
+          index->Search(queries, data.data(), k, actual.data(), actual_ids.data(),
+                        &params);
           EXPECT_EQ(expected_ids, actual_ids);
           for (size_t i = 0; i < actual.size(); ++i)
             EXPECT_NEAR(expected[i], actual[i], 1e-4f);

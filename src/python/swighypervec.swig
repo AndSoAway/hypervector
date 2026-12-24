@@ -14,6 +14,7 @@
 #include <index/diskann/index_diskann.h>
 #include <index/nndescent/index_nndescent.h>
 #include <index/lsh/index_lsh.h>
+#include <index/opq/index_opq.h>
 #include <index/opq/opq_matrix.h>
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
@@ -345,6 +346,10 @@ struct IndexLSH : Index {
 struct IndexPreTransform : Index {};
 %clearnodefaultctor IndexPreTransform;
 
+%nodefaultctor IndexOPQ;
+struct IndexOPQ : IndexPreTransform {};
+%clearnodefaultctor IndexOPQ;
+
 struct NNDescentIndexOptions {
   size_t max_degree;
   size_t ef_search;
@@ -423,6 +428,7 @@ struct IndexIVF : Index {
 %clearnodefaultctor IndexIVF;
 
 struct IndexIVFFlat : IndexIVF {
+  bool use_batch4;
   IndexIVFFlat(idx_t d, idx_t nlist, MetricType metric = kMetricL2);
 };
 
@@ -435,6 +441,7 @@ struct IndexIVFRaBitQ : IndexIVF {
   IndexIVFRaBitQ(idx_t d, idx_t nlist, uint64_t seed = 1234,
                  int rotation_rounds = 3, MetricType metric = kMetricL2);
   bool by_residual;
+  void PrecomputeSearchTables() const;
 };
 
 struct IndexIVFPQ : IndexIVF {
@@ -781,15 +788,17 @@ struct BM25InvertedIndex {
 %newobject hypervec::MakeOPQIndex;
 %inline %{
 namespace hypervec {
-IndexPreTransform* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist,
-                                int iterations = 8, int pq_iterations = 25) {
+IndexOPQ* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist,
+                        int iterations = 8, int pq_iterations = 25) {
   if (iterations <= 0 || pq_iterations <= 0)
     throw std::invalid_argument("OPQ training iterations must be positive");
-  auto result = MakeRoutedOPQ(dimension, m, nbits, nlist);
-  auto* rotation = dynamic_cast<OPQMatrix*>(result->transform.get());
-  rotation->parameters.iterations = iterations;
-  rotation->parameters.pq_parameters.niter = pq_iterations;
-  return result.release();
+  OPQIndexOptions options;
+  options.nlist = nlist;
+  options.m_pq = m;
+  options.nbits = nbits;
+  options.opq_iterations = iterations;
+  options.pq_parameters.niter = pq_iterations;
+  return new IndexOPQ(dimension, options, kMetricL2);
 }
 }
 %}

@@ -314,7 +314,7 @@ void RaBitQQuantizer::PrepareDistanceLut(const float* rotated_query,
       "RaBitQQuantizer::PrepareDistanceLut: buffers are null");
   lut->resize(bit_bytes_ * 2);
   for (size_t nibble = 0; nibble < lut->size(); ++nibble) {
-    double values[4] = {};
+    float values[4] = {};
     for (size_t bit = 0; bit < 4; ++bit) {
       const size_t offset = nibble * 4 + bit;
       if (offset < rotated_dimension_) {
@@ -325,13 +325,30 @@ void RaBitQQuantizer::PrepareDistanceLut(const float* rotated_query,
         values[bit] = rotated_query[offset];
       }
     }
-    for (size_t bits = 0; bits < 16; ++bits) {
-      double sum = 0.0;
-      for (size_t bit = 0; bit < 4; ++bit) {
-        sum += (bits & (size_t{1} << bit)) != 0 ? values[bit] : -values[bit];
-      }
-      (*lut)[nibble][bits] = sum;
-    }
+    // Start at the all-negative sign pattern.  Flipping bit i adds 2*q[i].
+    // This dependency tree produces all sixteen entries with 15 additions
+    // instead of evaluating four signed terms for every entry.
+    auto& out = (*lut)[nibble];
+    const float twice0 = 2.0F * values[0];
+    const float twice1 = 2.0F * values[1];
+    const float twice2 = 2.0F * values[2];
+    const float twice3 = 2.0F * values[3];
+    out[0] = ((-values[0] - values[1]) - values[2]) - values[3];
+    out[1] = out[0] + twice0;
+    out[2] = out[0] + twice1;
+    out[3] = out[2] + twice0;
+    out[4] = out[0] + twice2;
+    out[5] = out[4] + twice0;
+    out[6] = out[4] + twice1;
+    out[7] = out[6] + twice0;
+    out[8] = out[0] + twice3;
+    out[9] = out[8] + twice0;
+    out[10] = out[8] + twice1;
+    out[11] = out[10] + twice0;
+    out[12] = out[8] + twice2;
+    out[13] = out[12] + twice0;
+    out[14] = out[12] + twice1;
+    out[15] = out[14] + twice0;
   }
 }
 
@@ -354,9 +371,9 @@ float RaBitQQuantizer::EstimateSquaredDistanceWithLut(
     const uint8_t bits = code[byte];
     return lut[byte * 2][bits & 15U] + lut[byte * 2 + 1][bits >> 4];
   };
-  // Break the serial lookup/add chain while retaining double precision for
+  // Break the serial lookup/add chain while using float accumulators for
   // signed sums and near-zero estimates. No ISA or code-layout dependency.
-  double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
   size_t byte = 0;
   for (; byte + 4 <= bit_bytes_; byte += 4) {
     s0 += lookup(byte);
@@ -364,20 +381,348 @@ float RaBitQQuantizer::EstimateSquaredDistanceWithLut(
     s2 += lookup(byte + 2);
     s3 += lookup(byte + 3);
   }
-  double signed_sum = (s0 + s1) + (s2 + s3);
+  float signed_sum = (s0 + s1) + (s2 + s3);
   for (; byte < bit_bytes_; ++byte) signed_sum += lookup(byte);
-  const double estimated = static_cast<double>(query_norm_squared) +
-                           vector_norm_squared -
-                           2.0 * static_cast<double>(scale) * signed_sum;
+  const float estimated = query_norm_squared + vector_norm_squared -
+                          2.0F * scale * signed_sum;
   HYPERVEC_THROW_IF_NOT_MSG(std::isfinite(estimated),
                             "RaBitQQuantizer::EstimateSquaredDistanceWithLut: "
                             "estimate is not finite");
-  return static_cast<float>(std::max(0.0, estimated));
+  return std::max(0.0F, estimated);
+}
+
+void RaBitQQuantizer::EstimateSquaredDistancesWithLut(
+    float query_norm_squared, const uint8_t* codes, size_t count,
+    const DistanceLut& lut, float* distances) const {
+  HYPERVEC_THROW_IF_NOT_MSG(
+      (count == 0 || (codes != nullptr && distances != nullptr)) &&
+          lut.size() == bit_bytes_ * 2,
+      "RaBitQQuantizer::EstimateSquaredDistancesWithLut: invalid buffers");
+  HYPERVEC_THROW_IF_NOT_MSG(
+      std::isfinite(query_norm_squared) && query_norm_squared >= 0.0F,
+      "RaBitQQuantizer::EstimateSquaredDistancesWithLut: invalid query norm");
+
+#if defined(HYPERVEC_RABITQ_BATCH16)
+  {
+  size_t row = 0;
+  for (; row + 16 <= count; row += 16) {
+    const uint8_t* batch = codes + row * code_size_;
+    float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    float s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+    float s8 = 0, s9 = 0, s10 = 0, s11 = 0;
+    float s12 = 0, s13 = 0, s14 = 0, s15 = 0;
+    for (size_t byte = 0; byte < bit_bytes_; ++byte) {
+      const float* low = lut[byte * 2].data();
+      const float* high = lut[byte * 2 + 1].data();
+#define HYPERVEC_RABITQ_ACCUMULATE16(LANE, SUM)              \
+  do {                                                        \
+    const uint8_t bits = batch[(LANE) * code_size_ + byte];   \
+    (SUM) += low[bits & 15U] + high[bits >> 4];               \
+  } while (false)
+      HYPERVEC_RABITQ_ACCUMULATE16(0, s0);
+      HYPERVEC_RABITQ_ACCUMULATE16(1, s1);
+      HYPERVEC_RABITQ_ACCUMULATE16(2, s2);
+      HYPERVEC_RABITQ_ACCUMULATE16(3, s3);
+      HYPERVEC_RABITQ_ACCUMULATE16(4, s4);
+      HYPERVEC_RABITQ_ACCUMULATE16(5, s5);
+      HYPERVEC_RABITQ_ACCUMULATE16(6, s6);
+      HYPERVEC_RABITQ_ACCUMULATE16(7, s7);
+      HYPERVEC_RABITQ_ACCUMULATE16(8, s8);
+      HYPERVEC_RABITQ_ACCUMULATE16(9, s9);
+      HYPERVEC_RABITQ_ACCUMULATE16(10, s10);
+      HYPERVEC_RABITQ_ACCUMULATE16(11, s11);
+      HYPERVEC_RABITQ_ACCUMULATE16(12, s12);
+      HYPERVEC_RABITQ_ACCUMULATE16(13, s13);
+      HYPERVEC_RABITQ_ACCUMULATE16(14, s14);
+      HYPERVEC_RABITQ_ACCUMULATE16(15, s15);
+#undef HYPERVEC_RABITQ_ACCUMULATE16
+    }
+    const float sums[16] = {s0,  s1,  s2,  s3,  s4,  s5,  s6,  s7,
+                            s8,  s9,  s10, s11, s12, s13, s14, s15};
+    for (size_t lane = 0; lane < 16; ++lane) {
+      const uint8_t* code = batch + lane * code_size_;
+      const float vector_norm_squared = ReadFactor(code, 0);
+      const float scale = ReadFactor(code, sizeof(float));
+      const float estimated = query_norm_squared + vector_norm_squared -
+                              2.0F * scale * sums[lane];
+      HYPERVEC_THROW_IF_NOT_MSG(
+          std::isfinite(vector_norm_squared) && vector_norm_squared >= 0.0F &&
+              std::isfinite(scale) && scale >= 0.0F && std::isfinite(estimated),
+          "RaBitQQuantizer batch: invalid code factors or distance");
+      distances[row + lane] = std::max(0.0F, estimated);
+    }
+  }
+  for (; row < count; ++row) {
+    distances[row] = EstimateSquaredDistanceWithLut(
+        query_norm_squared, codes + row * code_size_, lut);
+  }
+  return;
+  }
+#elif defined(HYPERVEC_RABITQ_BATCH8)
+  {
+  // Eight independent codes hide scalar LUT latency while using only one
+  // accumulator per code.  The LUT row addresses are shared across all eight
+  // codes, reducing address-generation pressure on in-order ARM cores.
+  size_t row = 0;
+  for (; row + 8 <= count; row += 8) {
+    const uint8_t* code0 = codes + (row + 0) * code_size_;
+    const uint8_t* code1 = codes + (row + 1) * code_size_;
+    const uint8_t* code2 = codes + (row + 2) * code_size_;
+    const uint8_t* code3 = codes + (row + 3) * code_size_;
+    const uint8_t* code4 = codes + (row + 4) * code_size_;
+    const uint8_t* code5 = codes + (row + 5) * code_size_;
+    const uint8_t* code6 = codes + (row + 6) * code_size_;
+    const uint8_t* code7 = codes + (row + 7) * code_size_;
+    float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    float s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+    for (size_t byte = 0; byte < bit_bytes_; ++byte) {
+      const float* low = lut[byte * 2].data();
+      const float* high = lut[byte * 2 + 1].data();
+#define HYPERVEC_RABITQ_ACCUMULATE8(CODE, SUM)       \
+  do {                                                \
+    const uint8_t bits = (CODE)[byte];                \
+    (SUM) += low[bits & 15U] + high[bits >> 4];       \
+  } while (false)
+      HYPERVEC_RABITQ_ACCUMULATE8(code0, s0);
+      HYPERVEC_RABITQ_ACCUMULATE8(code1, s1);
+      HYPERVEC_RABITQ_ACCUMULATE8(code2, s2);
+      HYPERVEC_RABITQ_ACCUMULATE8(code3, s3);
+      HYPERVEC_RABITQ_ACCUMULATE8(code4, s4);
+      HYPERVEC_RABITQ_ACCUMULATE8(code5, s5);
+      HYPERVEC_RABITQ_ACCUMULATE8(code6, s6);
+      HYPERVEC_RABITQ_ACCUMULATE8(code7, s7);
+#undef HYPERVEC_RABITQ_ACCUMULATE8
+    }
+    const float sums[8] = {s0, s1, s2, s3, s4, s5, s6, s7};
+    const uint8_t* batch_codes[8] = {code0, code1, code2, code3,
+                                     code4, code5, code6, code7};
+    for (size_t lane = 0; lane < 8; ++lane) {
+      const float vector_norm_squared = ReadFactor(batch_codes[lane], 0);
+      const float scale = ReadFactor(batch_codes[lane], sizeof(float));
+      const float estimated = query_norm_squared + vector_norm_squared -
+                              2.0F * scale * sums[lane];
+      HYPERVEC_THROW_IF_NOT_MSG(
+          std::isfinite(vector_norm_squared) && vector_norm_squared >= 0.0F &&
+              std::isfinite(scale) && scale >= 0.0F && std::isfinite(estimated),
+          "RaBitQQuantizer batch: invalid code factors or distance");
+      distances[row + lane] = std::max(0.0F, estimated);
+    }
+  }
+  for (; row < count; ++row) {
+    distances[row] = EstimateSquaredDistanceWithLut(
+        query_norm_squared, codes + row * code_size_, lut);
+  }
+  return;
+  }
+#elif (defined(__aarch64__) && !defined(HYPERVEC_RABITQ_BATCH4)) || \
+    defined(HYPERVEC_RABITQ_BATCH2)
+  {
+  // AArch64 has substantially fewer registers available to this scalar
+  // table-lookup kernel after address state is accounted for. Four codes make
+  // GCC spill the sixteen double accumulators; two codes retain latency
+  // overlap without adding stack traffic.
+  size_t row = 0;
+  for (; row + 2 <= count; row += 2) {
+    const uint8_t* code0 = codes + row * code_size_;
+    const uint8_t* code1 = code0 + code_size_;
+    float s00 = 0, s01 = 0, s02 = 0, s03 = 0;
+    float s10 = 0, s11 = 0, s12 = 0, s13 = 0;
+    size_t byte = 0;
+    for (; byte + 4 <= bit_bytes_; byte += 4) {
+#define HYPERVEC_RABITQ_ACCUMULATE_ARM(CODE, B, SUM)                 \
+  do {                                                               \
+    const uint8_t bits = (CODE)[(B)];                                 \
+    (SUM) += lut[(B) * 2][bits & 15U] + lut[(B) * 2 + 1][bits >> 4]; \
+  } while (false)
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code0, byte, s00);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code1, byte, s10);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code0, byte + 1, s01);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code1, byte + 1, s11);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code0, byte + 2, s02);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code1, byte + 2, s12);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code0, byte + 3, s03);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code1, byte + 3, s13);
+    }
+    for (; byte < bit_bytes_; ++byte) {
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code0, byte, s00);
+      HYPERVEC_RABITQ_ACCUMULATE_ARM(code1, byte, s10);
+    }
+#undef HYPERVEC_RABITQ_ACCUMULATE_ARM
+    const float sums[2] = {(s00 + s01) + (s02 + s03),
+                           (s10 + s11) + (s12 + s13)};
+    const uint8_t* batch_codes[2] = {code0, code1};
+    for (size_t lane = 0; lane < 2; ++lane) {
+      const float vector_norm_squared = ReadFactor(batch_codes[lane], 0);
+      const float scale = ReadFactor(batch_codes[lane], sizeof(float));
+      const float estimated = query_norm_squared + vector_norm_squared -
+                              2.0F * scale * sums[lane];
+      HYPERVEC_THROW_IF_NOT_MSG(
+          std::isfinite(vector_norm_squared) && vector_norm_squared >= 0.0F &&
+              std::isfinite(scale) && scale >= 0.0F && std::isfinite(estimated),
+          "RaBitQQuantizer batch: invalid code factors or distance");
+      distances[row + lane] = std::max(0.0F, estimated);
+    }
+  }
+  for (; row < count; ++row) {
+    distances[row] = EstimateSquaredDistanceWithLut(
+        query_norm_squared, codes + row * code_size_, lut);
+  }
+  return;
+  }
+#endif
+
+  // Four independent codes hide the dependent LUT-load/add latency without
+  // requiring an ISA-specific gather. Keep the same four partial sums and
+  // reduction order as the scalar kernel so rankings and recall are stable.
+  size_t row = 0;
+  for (; row + 4 <= count; row += 4) {
+    const uint8_t* code0 = codes + (row + 0) * code_size_;
+    const uint8_t* code1 = codes + (row + 1) * code_size_;
+    const uint8_t* code2 = codes + (row + 2) * code_size_;
+    const uint8_t* code3 = codes + (row + 3) * code_size_;
+    float s00 = 0, s01 = 0, s02 = 0, s03 = 0;
+    float s10 = 0, s11 = 0, s12 = 0, s13 = 0;
+    float s20 = 0, s21 = 0, s22 = 0, s23 = 0;
+    float s30 = 0, s31 = 0, s32 = 0, s33 = 0;
+    size_t byte = 0;
+    for (; byte + 4 <= bit_bytes_; byte += 4) {
+#define HYPERVEC_RABITQ_ACCUMULATE(CODE, B, SUM)                     \
+  do {                                                               \
+    const uint8_t bits = (CODE)[(B)];                                 \
+    (SUM) += lut[(B) * 2][bits & 15U] + lut[(B) * 2 + 1][bits >> 4]; \
+  } while (false)
+      HYPERVEC_RABITQ_ACCUMULATE(code0, byte, s00);
+      HYPERVEC_RABITQ_ACCUMULATE(code1, byte, s10);
+      HYPERVEC_RABITQ_ACCUMULATE(code2, byte, s20);
+      HYPERVEC_RABITQ_ACCUMULATE(code3, byte, s30);
+      HYPERVEC_RABITQ_ACCUMULATE(code0, byte + 1, s01);
+      HYPERVEC_RABITQ_ACCUMULATE(code1, byte + 1, s11);
+      HYPERVEC_RABITQ_ACCUMULATE(code2, byte + 1, s21);
+      HYPERVEC_RABITQ_ACCUMULATE(code3, byte + 1, s31);
+      HYPERVEC_RABITQ_ACCUMULATE(code0, byte + 2, s02);
+      HYPERVEC_RABITQ_ACCUMULATE(code1, byte + 2, s12);
+      HYPERVEC_RABITQ_ACCUMULATE(code2, byte + 2, s22);
+      HYPERVEC_RABITQ_ACCUMULATE(code3, byte + 2, s32);
+      HYPERVEC_RABITQ_ACCUMULATE(code0, byte + 3, s03);
+      HYPERVEC_RABITQ_ACCUMULATE(code1, byte + 3, s13);
+      HYPERVEC_RABITQ_ACCUMULATE(code2, byte + 3, s23);
+      HYPERVEC_RABITQ_ACCUMULATE(code3, byte + 3, s33);
+    }
+    // Power-of-two padded dimensions make bit_bytes_ a multiple of four for
+    // production dimensions, but retain a general tail for small test cases.
+    for (; byte < bit_bytes_; ++byte) {
+      HYPERVEC_RABITQ_ACCUMULATE(code0, byte, s00);
+      HYPERVEC_RABITQ_ACCUMULATE(code1, byte, s10);
+      HYPERVEC_RABITQ_ACCUMULATE(code2, byte, s20);
+      HYPERVEC_RABITQ_ACCUMULATE(code3, byte, s30);
+    }
+#undef HYPERVEC_RABITQ_ACCUMULATE
+
+    const float sums[4] = {(s00 + s01) + (s02 + s03),
+                           (s10 + s11) + (s12 + s13),
+                           (s20 + s21) + (s22 + s23),
+                           (s30 + s31) + (s32 + s33)};
+    const uint8_t* batch_codes[4] = {code0, code1, code2, code3};
+    for (size_t lane = 0; lane < 4; ++lane) {
+      const float vector_norm_squared = ReadFactor(batch_codes[lane], 0);
+      const float scale = ReadFactor(batch_codes[lane], sizeof(float));
+      const float estimated = query_norm_squared + vector_norm_squared -
+                              2.0F * scale * sums[lane];
+      HYPERVEC_THROW_IF_NOT_MSG(
+          std::isfinite(vector_norm_squared) && vector_norm_squared >= 0.0F &&
+              std::isfinite(scale) && scale >= 0.0F && std::isfinite(estimated),
+          "RaBitQQuantizer batch: invalid code factors or distance");
+      distances[row + lane] = std::max(0.0F, estimated);
+    }
+  }
+  for (; row < count; ++row) {
+    distances[row] = EstimateSquaredDistanceWithLut(
+        query_norm_squared, codes + row * code_size_, lut);
+  }
 }
 
 std::unique_ptr<DistanceComputer> RaBitQQuantizer::CreateDistanceComputerImpl(
     EncodedVectorView store) const {
   return std::make_unique<RaBitQDistanceComputer>(*this, std::move(store));
+}
+
+void RaBitQQuantizer::PrepareSimdQuery(const float* rotated_query,
+                                       SimdQueryContext* ctx) const {
+  HYPERVEC_THROW_IF_NOT_MSG(rotated_query != nullptr && ctx != nullptr,
+                            "RaBitQQuantizer::PrepareSimdQuery: null pointer");
+
+  // ==== POPCOUNT 路径 prepare：4-bit SQ 量化 + 位平面重排 ====
+  // 契约（rabitq_kernels.h）：4 个平面 word 连续，每平面
+  // (bit_bytes_+7)/8 个 uint64 words，尾 word 零填充以屏蔽码侧越界位。
+  const size_t total_words = (bit_bytes_ + 7) / 8;
+
+  float v_min = rotated_query[0], v_max = rotated_query[0];
+  for (size_t i = 0; i < rotated_dimension_; ++i) {
+    v_min = (rotated_query[i] < v_min) ? rotated_query[i] : v_min;
+    v_max = (rotated_query[i] > v_max) ? rotated_query[i] : v_max;
+  }
+  const float delta = (v_max - v_min) / 15.0F;
+  const float inv_delta = (delta > 1e-12F) ? 1.0F / delta : 0.0F;
+  ctx->sq_v_min = v_min;
+  ctx->sq_delta = delta;
+
+  // 第一遍：SQ 量化值平铺循环（round+clamp+求和，无内嵌位操作，
+  // 标量管线友好；微基准 SQ 区间退化时 inv_delta=0 全部落 0 值）
+  ctx->sq_vals.resize(rotated_dimension_);
+  uint64_t sum = 0;
+  for (size_t i = 0; i < rotated_dimension_; ++i) {
+    int sq_val =
+        static_cast<int>(std::round((rotated_query[i] - v_min) * inv_delta));
+    sq_val = (sq_val < 0) ? 0 : (sq_val > 15 ? 15 : sq_val);
+    ctx->sq_vals[i] = static_cast<uint8_t>(sq_val);
+    sum += static_cast<uint64_t>(sq_val);
+  }
+  ctx->sq_sum = static_cast<float>(sum);
+
+  // 第二遍：平面 scatter，外层平面内层维度（每平面 word 顺序本地化）
+  ctx->sq_planes.resize(4 * total_words);
+  std::fill(ctx->sq_planes.begin(), ctx->sq_planes.end(), 0);
+  for (size_t k = 0; k < 4; ++k) {
+    uint64_t* pk = ctx->sq_planes.data() + k * total_words;
+    for (size_t i = 0; i < rotated_dimension_; ++i) {
+      if ((ctx->sq_vals[i] >> k) & 1U) {
+        const size_t byte = i / 8;
+        const size_t word = byte / 8;
+        const size_t shift = (byte % 8) * 8 + (i % 8);
+        pk[word] |= (std::uint64_t{1} << shift);
+      }
+    }
+  }
+  ctx->popcnt_fn = rabitq_kernels::ResolvePopcntStats();
+}
+
+float RaBitQQuantizer::EstimateSquaredDistancePopcnt(
+    float query_norm_squared, const uint8_t* code,
+    const SimdQueryContext& ctx) const {
+  HYPERVEC_THROW_IF_NOT_MSG(
+      code != nullptr,
+      "RaBitQQuantizer::EstimateSquaredDistancePopcnt: null code");
+  const float vector_norm_squared = ReadFactor(code, 0);
+  const float scale = ReadFactor(code, sizeof(float));
+
+  // ==== POPCOUNT 内核：4-bit SQ + AND + POPCNT（rabitq_kernels 分派）====
+  // signed_sum = v_min*(2*ones - d) + delta*cross_sum，
+  //   cross_sum = 2*cross - sum_sq，cross/ones 由分派内核一次性返回。
+  const rabitq_kernels::PopcntStatsFn fn =
+      ctx.popcnt_fn != nullptr ? ctx.popcnt_fn
+                               : rabitq_kernels::ResolvePopcntStats();
+  const rabitq_kernels::PopcntStats stats = fn(
+      code, reinterpret_cast<const uint8_t*>(ctx.sq_planes.data()), bit_bytes_);
+
+  const float cross_sum = 2.0F * static_cast<float>(stats.cross) - ctx.sq_sum;
+  const float signed_sum =
+      ctx.sq_v_min * (2.0F * static_cast<float>(stats.ones) -
+                      static_cast<float>(rotated_dimension_)) +
+      ctx.sq_delta * cross_sum;
+
+  const float estimated =
+      query_norm_squared + vector_norm_squared - 2.0F * scale * signed_sum;
+  return std::max(0.0F, estimated);
 }
 
 }  // namespace hypervec

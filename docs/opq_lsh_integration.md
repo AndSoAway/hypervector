@@ -29,25 +29,29 @@ hypervec::SearchParametersLSH lsh_params;
 lsh_params.use_score_filter = true;
 lsh.Search(nq, queries, k, distances, labels, &lsh_params);
 
-// OPQ 旋转 + 非残差 IVF-PQ，使用 L2；d 必须能被 m 整除。
-auto opq = hypervec::MakeRoutedOPQ(d, m, nbits, nlist);
-auto* rotation = dynamic_cast<hypervec::OPQMatrix*>(opq->transform.get());
-rotation->parameters.iterations = 8;
-opq->Train(n, vectors);
-opq->Add(n, vectors);
+// 独立 OPQ 算子：内部使用 OPQ 旋转 + 非残差 IVF-PQ，使用 L2；
+// d 必须能被 m_pq 整除。
+hypervec::OPQIndexOptions opq_options;
+opq_options.nlist = nlist;
+opq_options.m_pq = m;
+opq_options.nbits = nbits;
+opq_options.opq_iterations = 8;
+opq_options.opq_training_rows = 16384;
+hypervec::IndexOPQ opq(d, opq_options);
+opq.Train(n, vectors);
+opq.Add(n, vectors);
 hypervec::IVFSearchParameters params;
 params.nprobe = 8;
-opq->Search(nq, queries, k, distances, labels, &params);
-// 可选的专用扫描入口，支持保存后重新加载的 OPQ 包装器。
-hypervec::SearchOPQ(*opq, nq, queries, k, distances, labels, &params);
-hypervec::WriteIndex(opq.get(), "opq.index");
+opq.Search(nq, queries, k, distances, labels, &params);
+hypervec::WriteIndex(&opq, "opq.index");
 auto restored = hypervec::ReadIndexUp("opq.index");
 ```
 
 OPQ 每次更新训练临时 PQ，再通过 LAPACK SVD 求正交旋转。训练行数至少为
-`2^nbits`，也应足够训练 `nlist` 个粗聚类中心。`max_training_rows` 控制旋转
-训练采样量，不会减少最终加入索引的向量数。已有 PQ/LVQ 编码和文件格式
-保持原实现，未引入整合版的新格式。
+`2^nbits`，也应足够训练 `nlist` 个粗聚类中心。`opq_training_rows`（对应
+`OPQMatrix::parameters.max_training_rows`）控制旋转训练采样量，不会减少最终
+加入索引的向量数。`opq` 现在作为独立算子写入 `IOPQ` 格式；旧的通用
+`IndexPreTransform` 仍保留 `IPTr` 持久化，用于兼容已有文件。
 
 ## Python
 
@@ -72,13 +76,14 @@ hypervec.write_index(opq, "opq.index")
 restored = hypervec.read_index("opq.index")
 ```
 
-Python OPQ 默认使用包装器的普通搜索入口。两个索引通过现有绑定使用，
-本次不扩展 HTTP/gRPC 的索引类型配置。
+Python `make_opq_index` 返回 `IndexOPQ`，搜索时传入 `{"nprobe": ...}` 即可调用
+OPQ 内部的 IVF 路由；两个索引通过现有绑定使用，本次不扩展 HTTP/gRPC 的索引
+类型配置。
 
 LSH 按角度相似性生成候选，返回候选的原始内积；有限探测不保证召回全部
 内积近邻。`candidate_limit=0` 表示不限制精确评分数量，`min_table_hits`
 提高时可能返回不足 k 个结果。余弦检索应先自行归一化数据与查询。
 `use_score_filter` 保守排除无法进入当前结果集的候选；NUMA 副本为可选缓存。
 
-两个索引支持保存、恢复和恢复后追加。OPQ 保存已训练旋转、PQ 训练参数和
-内部索引；`max_training_rows` 是训练时设置，恢复时使用默认值。
+两个索引支持保存、恢复和恢复后追加。OPQ 保存已训练旋转、PQ 训练参数、
+采样行数配置和内部 IVF-PQ 索引；恢复后保留原配置。

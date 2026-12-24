@@ -1613,6 +1613,8 @@ class IndexIVF(Index):
     ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.int64]]: ...
 
 class IndexIVFFlat(IndexIVF):
+    use_batch4: bool
+
     def __init__(
         self, quantizer: Index, d: int, nlist: int, metric: MetricType = kMetricL2
     ) -> None: ...
@@ -3295,6 +3297,8 @@ class IndexIVFRaBitQ(IndexIVF):
     code_size: int
     by_residual: bool
 
+    def PrecomputeSearchTables(self) -> None: ...
+
     def __init__(
         self,
         quantizer: Index,
@@ -4463,8 +4467,10 @@ class IndexLSH(Index):
 
 class IndexPreTransform(Index): ...
 
+class IndexOPQ(IndexPreTransform): ...
+
 def MakeOPQIndex(dimension: int, m: int, nbits: int, nlist: int,
-                 iterations: int = 8, pq_iterations: int = 25) -> IndexPreTransform: ...
+                 iterations: int = 8, pq_iterations: int = 25) -> IndexOPQ: ...
 make_opq_index = MakeOPQIndex
 
 

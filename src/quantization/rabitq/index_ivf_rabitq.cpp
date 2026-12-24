@@ -118,13 +118,14 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
  public:
   RaBitQInvertedListScanner(const RaBitQQuantizer& quantizer,
                             const std::vector<float>& coarse_centroids,
-                            idx_t dimension, idx_t list_count, bool by_residual)
+                            idx_t dimension, idx_t list_count,
+                            bool by_residual_flag)
       : InvertedListScanner(kMetricL2, quantizer.CodeSize()),
         quantizer_(quantizer),
         coarse_centroids_(coarse_centroids),
         dimension_(dimension),
         list_count_(list_count),
-        by_residual_(by_residual),
+        by_residual_(by_residual_flag),
         residual_query_(static_cast<size_t>(dimension)),
         rotated_query_(quantizer.RotatedDimension()) {
     HYPERVEC_THROW_IF_NOT_MSG(
@@ -175,8 +176,22 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
         "RaBitQ scanner SetQuery and SetList must be called before scanning");
     HYPERVEC_THROW_IF_NOT_MSG(code != nullptr,
                               "RaBitQ scanner code must not be null");
-    return quantizer_.EstimateSquaredDistanceWithLut(query_norm_squared_, code,
-                                                     distance_lut_);
+    return quantizer_.EstimateSquaredDistancePopcnt(query_norm_squared_, code,
+                                                    simd_ctx_);
+  }
+
+  /* POPCOUNT v2 批量路径。popcount 是硬件 O(1) per word，无论编译器
+   * 是否向量化均可达最优（x86→POPCNT / aarch64→VCNT 均原生）。*/
+  void DistancesToCodes(const uint8_t* codes, size_t count,
+                        float* distances) const override {
+    HYPERVEC_THROW_IF_NOT_MSG(
+        query_ready_,
+        "RaBitQ scanner SetQuery and SetList must be called before scanning");
+    const size_t cs = CodeSize();
+    for (size_t c = 0; c < count; ++c) {
+      distances[c] = quantizer_.EstimateSquaredDistancePopcnt(
+          query_norm_squared_, codes + c * cs, simd_ctx_);
+    }
   }
 
  private:
@@ -184,7 +199,7 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
     query_norm_squared_ =
         SquaredNorm(query, dimension_, "RaBitQ scanner query");
     quantizer_.Transform(query, rotated_query_.data());
-    quantizer_.PrepareDistanceLut(rotated_query_.data(), &distance_lut_);
+    quantizer_.PrepareSimdQuery(rotated_query_.data(), &simd_ctx_);
     query_ready_ = true;
   }
 
@@ -196,7 +211,7 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
   const float* query_ = nullptr;
   std::vector<float> residual_query_;
   std::vector<float> rotated_query_;
-  RaBitQQuantizer::DistanceLut distance_lut_;
+  RaBitQQuantizer::SimdQueryContext simd_ctx_;
   float query_norm_squared_ = 0.0F;
   bool query_ready_ = false;
 };

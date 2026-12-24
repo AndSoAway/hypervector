@@ -183,10 +183,16 @@ struct Run_search_with_decompress {
     size_t n_total = index.n_total;
     using SingleResultHandler =
       typename BlockResultHandler::SingleResultHandler;
-    using DC = GenericFlatCodesDistanceComputer<VectorDistance>;
 #pragma omp parallel  // if (res.nq > 100)
     {
-      std::unique_ptr<DC> dc(new DC(&index, vd));
+      // Codec-specialized distance computer via the virtual factory:
+      // IndexFlat resolves to the no-decode SIMD scanner (FlatL2Dis /
+      // FlatIPDis) instead of a per-vector SaDecode copy, while codecs
+      // without an override keep the generic path. The factory dispatches
+      // on the codec's own metric, matching the VectorDistance the caller
+      // dispatched on.
+      std::unique_ptr<FlatCodesDistanceComputer> dc(
+          index_ptr->GetFlatCodesDistanceComputer());
       SingleResultHandler resi(res);
 #pragma omp for
       for (int64_t q = 0; q < res.nq; q++) {

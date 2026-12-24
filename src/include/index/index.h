@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 #define HYPERVEC_VERSION_MAJOR 1
 #define HYPERVEC_VERSION_MINOR 14
@@ -400,6 +401,12 @@ struct Index {
    */
   virtual void AddSaCodes(idx_t n, const uint8_t* codes, const idx_t* xids);
 };
+
+/** Human-readable runtime type name of an index, e.g. "IndexHNSWFlat".
+ *
+ * Intended for lifecycle and error logs. Falls back to the mangled type name
+ * when C++ ABI demangling is unavailable. */
+std::string IndexTypeName(const Index& index);
 
 }  // namespace hypervec
 

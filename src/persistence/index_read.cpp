@@ -10,11 +10,13 @@
 
 #include <quantization/rabitq/index_ivf_rabitq.h>
 #include <index/diskann/index_diskann.h>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
 
 #include <utils/log/assert.h>
+#include <utils/log/logger.h>
 #include <index/flat/index_flat.h>
 #include <index/hnsw/index_hnsw.h>
 #include <index/hnsw/index_hnsw_lvq.h>
@@ -39,6 +41,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace hypervec {
 std::unique_ptr<Index> ReadNNDescentBody(const Index&, IOReader*);
@@ -122,7 +125,7 @@ static void read_HNSW(HNSW& hnsw, IOReader* f) {
   READVECTOR(hnsw.offsets);
 }
 
-Index* ReadIndex(IOReader* f, int io_flags) {
+static Index* ReadIndexImpl(IOReader* f, int io_flags) {
   (void)io_flags;
 
   uint32_t h;
@@ -463,6 +466,48 @@ Index* ReadIndex(IOReader* f, int io_flags) {
   HYPERVEC_THROW_MSG("unknown index type");
 }
 
+Index* ReadIndex(IOReader* f, int io_flags) {
+  thread_local int log_depth = 0;
+  const bool log_outermost = (log_depth == 0);
+  ++log_depth;
+  struct DepthReset {
+    int* depth;
+    ~DepthReset() { --*depth; }
+  } depth_reset{&log_depth};
+  const auto start = std::chrono::steady_clock::now();
+  const std::string source =
+      (f != nullptr && !f->name.empty()) ? f->name : std::string("-");
+  try {
+    Index* loaded = ReadIndexImpl(f, io_flags);
+    if (log_outermost && loaded != nullptr) {
+      const double elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - start)
+              .count();
+      HYPERVEC_LOG_INFO(
+          "event=index_load status=success type=%s path=%s dimension=%d "
+          "vectors=%lld metric=%s io_flags=0x%x elapsed_ms=%.3f",
+          IndexTypeName(*loaded).c_str(), source.c_str(), loaded->d,
+          static_cast<long long>(loaded->n_total),
+          MetricTypeName(loaded->metric_type), io_flags, elapsed_ms);
+    }
+    return loaded;
+  } catch (const std::exception& error) {
+    if (log_outermost) {
+      const double elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - start)
+              .count();
+      HYPERVEC_LOG_ERROR(
+          "event=index_load status=failure path=%s io_flags=0x%x code=%s "
+          "reason=%s elapsed_ms=%.3f",
+          source.c_str(), io_flags, ClassifyErrorCode(error.what()),
+          error.what(), elapsed_ms);
+    }
+    throw;
+  }
+}
+
 ProductQuantizer* read_ProductQuantizer(IOReader* f) {
   uint32_t h;
   READ1(h);
@@ -518,8 +563,23 @@ Index* ReadIndex(FILE* f, int io_flags) {
 }
 
 Index* ReadIndex(const char* fname, int io_flags) {
-  std::unique_ptr<IOReader> f(new FileIOReader(fname));
-  return ReadIndex(f.get(), io_flags);
+  const auto start = std::chrono::steady_clock::now();
+  std::unique_ptr<IOReader> reader;
+  try {
+    reader = std::unique_ptr<IOReader>(new FileIOReader(fname));
+  } catch (const std::exception& error) {
+    const double elapsed_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    HYPERVEC_LOG_ERROR(
+        "event=index_load status=failure path=%s io_flags=0x%x code=%s "
+        "reason=%s elapsed_ms=%.3f",
+        fname != nullptr ? fname : "-", io_flags,
+        ClassifyErrorCode(error.what()), error.what(), elapsed_ms);
+    throw;
+  }
+  return ReadIndex(reader.get(), io_flags);
 }
 
 std::unique_ptr<Index> ReadIndexUp(IOReader* reader, int io_flags) {

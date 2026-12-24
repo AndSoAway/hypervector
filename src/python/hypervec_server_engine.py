@@ -581,7 +581,30 @@ class HypervecServerEngine:
         meta: CollectionMeta | None = None,
     ) -> dict[str, Any]:
         meta = meta or self._meta_or_raise(collection_name)
-        self._indexes[collection_name] = self._read_index(Path(meta.index_path))
+        index_path = Path(meta.index_path)
+        load_start = time.monotonic()
+        try:
+            index = self._read_index(index_path)
+        except Exception as error:
+            self.logger.error(
+                "event=index_load status=failure collection=%s path=%s "
+                "code=index_load_failed reason=%s",
+                collection_name,
+                index_path,
+                error,
+            )
+            raise
+        self._indexes[collection_name] = index
+        self.logger.info(
+            "event=index_load status=success collection=%s path=%s total=%s "
+            "dim=%s version=%s elapsed_ms=%.3f",
+            collection_name,
+            index_path,
+            meta.total,
+            meta.dim,
+            meta.version,
+            (time.monotonic() - load_start) * 1000.0,
+        )
         self._refresh_scalar_cache(collection_name, meta)
         return {
             "loaded": True,
@@ -597,6 +620,11 @@ class HypervecServerEngine:
             self._indexes.pop(collection_name, None)
             self._inverted_indexes.pop(collection_name, None)
             self._scalar_cache.pop(collection_name, None)
+            self.logger.info(
+                "event=index_release status=success collection=%s "
+                "reason=close_collection",
+                collection_name,
+            )
             return {"closed": True, "collection_name": collection_name}
 
     def search(
@@ -646,7 +674,29 @@ class HypervecServerEngine:
                 candidate_k = min(meta.total, max(int(limit), int(limit) * 8))
             else:
                 candidate_k = min(meta.total, int(limit))
-            distances, labels = self._search_index(index, query, candidate_k, search_params)
+            search_start = time.monotonic()
+            try:
+                distances, labels = self._search_index(
+                    index, query, candidate_k, search_params
+                )
+            except Exception as error:
+                self.logger.error(
+                    "event=index_search status=failure collection=%s "
+                    "queries=%d limit=%d code=search_error reason=%s",
+                    collection_name,
+                    int(query.shape[0]),
+                    int(limit),
+                    error,
+                )
+                raise
+            self.logger.info(
+                "event=index_search status=success collection=%s queries=%d "
+                "limit=%d elapsed_ms=%.3f",
+                collection_name,
+                int(query.shape[0]),
+                int(limit),
+                (time.monotonic() - search_start) * 1000.0,
+            )
             results: list[list[dict[str, Any]]] = []
             for q_labels, q_distances in zip(labels, distances):
                 pairs = [
@@ -1276,6 +1326,11 @@ class HypervecServerEngine:
             # Evict from memory
             self._indexes.pop(collection_name, None)
             self._inverted_indexes.pop(collection_name, None)
+            self.logger.info(
+                "event=index_release status=success collection=%s "
+                "reason=purge_collection_data",
+                collection_name,
+            )
 
             # Delete index file + all server-generated bundle / temp / staging
             # residue in the collection directory.  Anything the export or

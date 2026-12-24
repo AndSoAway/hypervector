@@ -21,6 +21,13 @@
 #include <arm_neon.h>
 #endif
 
+#ifndef THE_SIMD_LEVEL
+#define THE_SIMD_LEVEL SIMDLevel::NONE
+#define HYPERVEC_RABITQ_BASELINE_TU 1
+#else
+#define HYPERVEC_RABITQ_BASELINE_TU 0
+#endif
+
 namespace hypervec {
 namespace rabitq_kernels {
 namespace {
@@ -67,7 +74,7 @@ inline PopcntStats PopcntStatsWords(const uint8_t* code,
   return PopcntStats{m0 + (m1 << 1) + (m2 << 2) + (m3 << 3), ones};
 }
 
-#if !defined(__AVX2__)
+#if HYPERVEC_RABITQ_BASELINE_TU
 PopcntStatsFn SelectPopcntStats() {
 #if defined(__x86_64__) && defined(COMPILE_SIMD_AVX2)
   // dd build: the AVX2 specialization lives in hypervec_avx2_kernels.
@@ -83,10 +90,6 @@ PopcntStatsFn SelectPopcntStats() {
 #endif
 
 }  // namespace
-
-#ifndef THE_SIMD_LEVEL
-#define THE_SIMD_LEVEL SIMDLevel::NONE
-#endif
 
 // Dual-TU specialization contract (mirrors utils/distances/distances_simd.cpp):
 // the baseline TU instantiates NONE, the dd -mavx2 kernels TU instantiates
@@ -166,7 +169,7 @@ PopcntStats PopcntStatsImpl<SIMDLevel::ARM_NEON>(const uint8_t* code,
 }
 #endif
 
-#if !defined(__AVX2__)
+#if HYPERVEC_RABITQ_BASELINE_TU
 // Defined only in the baseline TU: the -mavx2 kernels TU compiles this
 // source too and must not re-emit the (non-template) resolver symbol.
 PopcntStatsFn ResolvePopcntStats() {

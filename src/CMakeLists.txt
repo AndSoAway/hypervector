@@ -12,6 +12,14 @@ project(hypervec VERSION 1.0.0)
 # =============================================================================
 
 set(HYPERVEC_SRC
+  eval/exact_ground_truth.cpp
+  eval/search_evaluator.cpp
+  eval/semantic_metric.cpp
+  eval/vector_dataset.cpp
+  index/index_factory.cpp
+  index/search_parameters_factory.cpp
+  index/refine/index_rerank.cpp
+  index/refine/rerank_kernels.cpp
   index/graph/graph_searcher.cpp
   index/graph/graph_storage.cpp
   index/graph/graph_validation.cpp
@@ -24,8 +32,13 @@ set(HYPERVEC_SRC
   persistence/page_cache.cpp
   persistence/random_access_io.cpp
   index/nndescent/index_nndescent.cpp
+  index/nsg/index_nsg.cpp
+  index/nsw/index_nsw.cpp
   index/graph/nn_descent_builder.cpp
+  index/graph/nsg_builder.cpp
+  index/graph/nsw_builder.cpp
   persistence/nndescent_io.cpp
+  persistence/nsg_nsw_io.cpp
   index/hnsw/hnsw_graph_storage.cpp
   persistence/opq_lsh_io.cpp
   index/lsh/index_lsh.cpp
@@ -91,6 +104,14 @@ set(HYPERVEC_SRC
 )
 
 set(HYPERVEC_HEADERS
+  include/eval/exact_ground_truth.h
+  include/eval/search_evaluator.h
+  include/eval/semantic_metric.h
+  include/eval/vector_dataset.h
+  include/index/index_factory.h
+  include/index/search_parameters_factory.h
+  include/index/refine/index_rerank.h
+  include/index/refine/rerank_kernels.h
   include/index/graph/graph_searcher.h
   include/index/graph/graph_storage.h
   include/index/graph/graph_validation.h
@@ -132,6 +153,10 @@ set(HYPERVEC_HEADERS
   include/index/flat/index_flat_codes.h
   include/index/kdtree/index_kdtree.h
   include/index/hnsw/index_hnsw.h
+  include/index/nsg/index_nsg.h
+  include/index/nsw/index_nsw.h
+  include/index/graph/nsg_builder.h
+  include/index/graph/nsw_builder.h
   include/index/hnsw/index_hnsw_pq.h
   include/index/hnsw/index_hnsw_lvq.h
   include/index/hnsw/hnsw.h
@@ -172,6 +197,51 @@ set(HYPERVEC_HEADERS
 set(HYPERVEC_HEADERS ${HYPERVEC_HEADERS} PARENT_SCOPE)
 
 add_library(hypervec ${HYPERVEC_SRC})
+add_library(hypervec::hypervec ALIAS hypervec)
+
+if(HYPERVEC_OPT_LEVEL STREQUAL "dd")
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR
+     NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    message(FATAL_ERROR "dd currently requires x86-64 and GCC or Clang; use generic")
+  endif()
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-mavx2 -mfma" HYPERVEC_COMPILER_HAS_AVX2)
+  if(NOT HYPERVEC_COMPILER_HAS_AVX2)
+    message(FATAL_ERROR "dd requires compiler support for AVX2/FMA; use generic")
+  endif()
+  # Only kernel objects may contain optional ISA instructions. Neither callers
+  # nor the dispatcher inherit AVX flags, including installed consumers.
+  add_library(hypervec_avx2_kernels OBJECT
+    utils/distances/distances_simd.cpp
+    index/refine/rerank_kernels.cpp)
+  target_include_directories(hypervec_avx2_kernels PRIVATE
+    include ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_options(hypervec_avx2_kernels PRIVATE -mavx2 -mfma)
+  target_compile_definitions(hypervec_avx2_kernels PRIVATE
+    HYPERVEC_ENABLE_DD COMPILE_SIMD_AVX2 THE_SIMD_LEVEL=SIMDLevel::AVX2)
+  set_target_properties(hypervec_avx2_kernels PROPERTIES
+    POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF)
+  target_sources(hypervec PRIVATE $<TARGET_OBJECTS:hypervec_avx2_kernels>)
+  # Inline template dispatch in public headers must agree with the core.
+  target_compile_definitions(hypervec PUBLIC HYPERVEC_ENABLE_DD COMPILE_SIMD_AVX2)
+
+  check_cxx_compiler_flag("-mavx512f -mavx512dq -mavx512bw -mavx512vl"
+    HYPERVEC_COMPILER_HAS_AVX512)
+  if(HYPERVEC_COMPILER_HAS_AVX512)
+    add_library(hypervec_avx512_kernels OBJECT utils/distances/distances_simd.cpp)
+    target_include_directories(hypervec_avx512_kernels PRIVATE
+      include ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(hypervec_avx512_kernels PRIVATE
+      -mavx2 -mfma -mavx512f -mavx512dq -mavx512bw -mavx512vl)
+    target_compile_definitions(hypervec_avx512_kernels PRIVATE
+      HYPERVEC_ENABLE_DD COMPILE_SIMD_AVX2 COMPILE_SIMD_AVX512
+      HYPERVEC_FP32_AVX512_KERNELS THE_SIMD_LEVEL=SIMDLevel::AVX512)
+    set_target_properties(hypervec_avx512_kernels PROPERTIES
+      POSITION_INDEPENDENT_CODE ON INTERPROCEDURAL_OPTIMIZATION OFF)
+    target_sources(hypervec PRIVATE $<TARGET_OBJECTS:hypervec_avx512_kernels>)
+    target_compile_definitions(hypervec PUBLIC COMPILE_SIMD_AVX512)
+  endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # cppjieba (Chinese segmentation, header-only + dict files)

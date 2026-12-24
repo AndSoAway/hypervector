@@ -15,6 +15,7 @@
 #include <utils/common/range_search_result.h>
 #include <utils/distances/distances.h>
 
+#include <chrono>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
@@ -58,9 +59,98 @@ void Index::Train(idx_t /*n*/, const float* /*x*/) {
   // does nothing by default
 }
 
-void Index::Train(idx_t /*n*/, const float* /*x*/, idx_t /*n_train_q*/,
+void Index::Train(idx_t n, const float* x, idx_t /*n_train_q*/,
                   const float* /*xq_train*/) {
-  // does nothing by default
+  Train(n, x);
+}
+
+namespace {
+
+double ElapsedMilliseconds(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+void ValidateBuildInputs(const Index& index, idx_t n, const float* x) {
+  HYPERVEC_THROW_IF_NOT_MSG(index.n_total == 0,
+                            "Index::Build: index must be empty");
+  HYPERVEC_THROW_IF_NOT_MSG(n > 0, "Index::Build: n must be positive");
+  HYPERVEC_THROW_IF_NOT_MSG(x != nullptr, "Index::Build: x must not be null");
+}
+
+void ValidateBuildResult(const Index& index, idx_t expected_total) {
+  HYPERVEC_THROW_IF_NOT_MSG(
+      index.is_trained,
+      "Index::Build: Train returned without marking the index as trained");
+  HYPERVEC_THROW_IF_NOT_FMT(
+      index.n_total == expected_total,
+      "Index::Build: Add produced an unexpected vector count (expected %" PRId64
+      ", got %" PRId64 ")",
+      static_cast<int64_t>(expected_total),
+      static_cast<int64_t>(index.n_total));
+}
+
+}  // namespace
+
+void Index::Build(idx_t n, const float* x) {
+  const auto start = std::chrono::steady_clock::now();
+  try {
+    ValidateBuildInputs(*this, n, x);
+    Train(n, x);
+    HYPERVEC_THROW_IF_NOT_MSG(
+        is_trained,
+        "Index::Build: Train returned without marking the index as trained");
+    Add(n, x);
+    ValidateBuildResult(*this, n);
+    HYPERVEC_LOG_INFO(
+        "event=index_build status=success type=%s vectors=%" PRId64
+        " dimension=%d elapsed_ms=%.3f",
+        IndexTypeName(*this).c_str(), static_cast<int64_t>(n), d,
+        ElapsedMilliseconds(start));
+  } catch (const std::exception& error) {
+    HYPERVEC_LOG_ERROR(
+        "event=index_build status=failure type=%s vectors=%" PRId64
+        " dimension=%d code=%s reason=%s elapsed_ms=%.3f",
+        IndexTypeName(*this).c_str(), static_cast<int64_t>(n), d,
+        ClassifyErrorCode(error.what()), error.what(),
+        ElapsedMilliseconds(start));
+    throw;
+  }
+}
+
+void Index::Build(idx_t n, const float* x, idx_t n_train_q,
+                  const float* xq_train) {
+  const auto start = std::chrono::steady_clock::now();
+  try {
+    ValidateBuildInputs(*this, n, x);
+    HYPERVEC_THROW_IF_NOT_MSG(
+        n_train_q >= 0,
+        "Index::Build: query training count must be non-negative");
+    HYPERVEC_THROW_IF_NOT_MSG(
+        n_train_q == 0 || xq_train != nullptr,
+        "Index::Build: query training data must not be null");
+    Train(n, x, n_train_q, xq_train);
+    HYPERVEC_THROW_IF_NOT_MSG(
+        is_trained,
+        "Index::Build: Train returned without marking the index as trained");
+    Add(n, x);
+    ValidateBuildResult(*this, n);
+    HYPERVEC_LOG_INFO(
+        "event=index_build status=success type=%s vectors=%" PRId64
+        " dimension=%d training_queries=%" PRId64 " elapsed_ms=%.3f",
+        IndexTypeName(*this).c_str(), static_cast<int64_t>(n), d,
+        static_cast<int64_t>(n_train_q), ElapsedMilliseconds(start));
+  } catch (const std::exception& error) {
+    HYPERVEC_LOG_ERROR(
+        "event=index_build status=failure type=%s vectors=%" PRId64
+        " dimension=%d training_queries=%" PRId64
+        " code=%s reason=%s elapsed_ms=%.3f",
+        IndexTypeName(*this).c_str(), static_cast<int64_t>(n), d,
+        static_cast<int64_t>(n_train_q), ClassifyErrorCode(error.what()),
+        error.what(), ElapsedMilliseconds(start));
+    throw;
+  }
 }
 
 void Index::RangeSearch(idx_t, const float*, float, RangeSearchResult*,

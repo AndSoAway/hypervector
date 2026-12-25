@@ -24,6 +24,7 @@
 
 #if defined(HYPERVEC_EVAL_USE_OPENSSL)
 #include <openssl/evp.h>
+#include <openssl/opensslv.h>
 #endif
 
 namespace hypervec::eval_cli {
@@ -172,7 +173,15 @@ class Sha256 {
 #if defined(HYPERVEC_EVAL_USE_OPENSSL)
 namespace {
 
-using EvpMdContext = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+#if defined(OPENSSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER < 0x10100000L
+EVP_MD_CTX* NewEvpMdContext() { return EVP_MD_CTX_create(); }
+void FreeEvpMdContext(EVP_MD_CTX* context) { EVP_MD_CTX_destroy(context); }
+#else
+EVP_MD_CTX* NewEvpMdContext() { return EVP_MD_CTX_new(); }
+void FreeEvpMdContext(EVP_MD_CTX* context) { EVP_MD_CTX_free(context); }
+#endif
+
+using EvpMdContext = std::unique_ptr<EVP_MD_CTX, decltype(&FreeEvpMdContext)>;
 
 std::string DigestToHex(const unsigned char* digest, unsigned int length) {
   std::ostringstream output;
@@ -190,7 +199,7 @@ ArtifactFingerprint FingerprintFileWithOpenSsl(
     throw std::runtime_error("cannot open artifact for fingerprinting: " +
                              path.string());
   }
-  EvpMdContext context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+  EvpMdContext context(NewEvpMdContext(), &FreeEvpMdContext);
   if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
     throw std::runtime_error("cannot initialise SHA-256 fingerprinting");
   }

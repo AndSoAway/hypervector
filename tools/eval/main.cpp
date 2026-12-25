@@ -71,6 +71,7 @@ struct CommandLine {
   std::string done_file_path;
   int64_t gate_timeout_seconds = 120;
   bool return_latency_samples = false;
+  bool skip_fingerprint = false;
   bool has_log_level = false;
   hypervec::LogLevel log_level = hypervec::LogLevel::kWarn;
   bool show_help = false;
@@ -112,6 +113,9 @@ void PrintUsage(std::ostream& output) {
       << "  --done-file PATH           Touch after timed runs, before reports\n"
       << "  --latency-samples          Include sorted raw call latencies\n"
       << "                           (single-point evaluations only)\n"
+      << "  --skip-fingerprint       Skip SHA-256 artifact fingerprints and\n"
+      << "                           provenance hash verification (fast\n"
+      << "                           internal re-runs; report hash is empty)\n"
       << "  --build-manifest BUILD.json   Cross-check the index against the\n"
       << "                           build record produced by hypervec_build\n"
       << "  --ground-truth-manifest GT.json\n"
@@ -304,6 +308,8 @@ CommandLine ParseCommandLine(int argc, char** argv) {
           ParseInteger(RequireValue(argc, argv, &position, argument), argument);
     } else if (argument == "--latency-samples") {
       command.return_latency_samples = true;
+    } else if (argument == "--skip-fingerprint") {
+      command.skip_fingerprint = true;
     } else if (argument == "--log-level") {
       const std::string_view value =
           RequireValue(argc, argv, &position, argument);
@@ -498,23 +504,16 @@ void WriteJsonReport(
     const hypervec::IntegerVectorDataset& ground_truth,
     const std::vector<SweepPoint>& points,
     const std::optional<uint64_t>& index_load_rss_delta,
-    const std::optional<uint64_t>& peak_rss_bytes) {
+    const std::optional<uint64_t>& peak_rss_bytes,
+    const hypervec::eval_cli::ArtifactFingerprint& index_fingerprint,
+    const hypervec::eval_cli::ArtifactFingerprint& query_fingerprint,
+    const hypervec::eval_cli::ArtifactFingerprint& ground_truth_fingerprint,
+    const std::optional<hypervec::eval_cli::ArtifactFingerprint>&
+        rerank_fingerprint) {
   if (command.json_output_path.empty()) {
     return;
   }
   const hypervec::SearchEvaluationResult& result = points.back().result;
-  const hypervec::eval_cli::ArtifactFingerprint index_fingerprint =
-      hypervec::eval_cli::FingerprintFile(command.index_path);
-  const hypervec::eval_cli::ArtifactFingerprint query_fingerprint =
-      hypervec::eval_cli::FingerprintFile(command.query_path);
-  const hypervec::eval_cli::ArtifactFingerprint ground_truth_fingerprint =
-      hypervec::eval_cli::FingerprintFile(command.ground_truth_path);
-  const std::optional<hypervec::eval_cli::ArtifactFingerprint>
-      rerank_fingerprint =
-          command.rerank_base_path.empty()
-              ? std::nullopt
-              : std::make_optional(hypervec::eval_cli::FingerprintFile(
-                    command.rerank_base_path));
   std::ofstream output(command.json_output_path,
                        std::ios::out | std::ios::trunc);
   if (!output.is_open()) {
@@ -832,11 +831,42 @@ int Run(const CommandLine& command) {
   if (queries.vector_count != ground_truth.vector_count) {
     throw std::runtime_error("query and ground-truth vector counts must match");
   }
+
+  const auto fingerprint_for =
+      [&command](const std::string& path)
+      -> hypervec::eval_cli::ArtifactFingerprint {
+    if (!command.skip_fingerprint) {
+      return hypervec::eval_cli::FingerprintFile(path);
+    }
+    std::error_code error;
+    const auto size = std::filesystem::file_size(path, error);
+    if (error) {
+      throw std::runtime_error("cannot inspect artifact for fingerprint: " +
+                               path);
+    }
+    return {static_cast<uint64_t>(size), std::string()};
+  };
+  const hypervec::eval_cli::ArtifactFingerprint index_fingerprint =
+      fingerprint_for(command.index_path);
+  const hypervec::eval_cli::ArtifactFingerprint query_fingerprint =
+      fingerprint_for(command.query_path);
+  const hypervec::eval_cli::ArtifactFingerprint ground_truth_fingerprint =
+      fingerprint_for(command.ground_truth_path);
+  const std::optional<hypervec::eval_cli::ArtifactFingerprint>
+      rerank_fingerprint =
+          command.rerank_base_path.empty()
+              ? std::nullopt
+              : std::make_optional(
+                    fingerprint_for(command.rerank_base_path));
   if (!command.build_provenance_path.empty() ||
       !command.ground_truth_provenance_path.empty()) {
-    VerifyProvenance(
-        command, hypervec::eval_cli::FingerprintFile(command.index_path).sha256,
-        hypervec::eval_cli::FingerprintFile(command.ground_truth_path).sha256);
+    if (command.skip_fingerprint) {
+      std::cerr << "warning: --skip-fingerprint skips provenance hash "
+                   "verification\n";
+    } else {
+      VerifyProvenance(command, index_fingerprint.sha256,
+                       ground_truth_fingerprint.sha256);
+    }
   }
 
   hypervec::FloatVectorDataset rerank_base;
@@ -886,7 +916,9 @@ int Run(const CommandLine& command) {
       hypervec::eval_cli::CurrentExecutionEnvironment();
 
   WriteJsonReport(command, *index, identity, descriptor, environment,
-                  ground_truth, points, index_load_rss_delta, peak_rss_bytes);
+                  ground_truth, points, index_load_rss_delta, peak_rss_bytes,
+                  index_fingerprint, query_fingerprint, ground_truth_fingerprint,
+                  rerank_fingerprint);
 
   const hypervec::SearchEvaluationResult& headline = points.back().result;
   std::cout << std::setprecision(10);

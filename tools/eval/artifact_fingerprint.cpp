@@ -16,10 +16,15 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
 #include "json_util.h"
+
+#if defined(HYPERVEC_EVAL_USE_OPENSSL)
+#include <openssl/evp.h>
+#endif
 
 namespace hypervec::eval_cli {
 
@@ -164,7 +169,70 @@ class Sha256 {
 
 }  // namespace
 
+#if defined(HYPERVEC_EVAL_USE_OPENSSL)
+namespace {
+
+using EvpMdContext = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+
+std::string DigestToHex(const unsigned char* digest, unsigned int length) {
+  std::ostringstream output;
+  output << std::hex << std::setfill('0');
+  for (unsigned int offset = 0; offset < length; ++offset) {
+    output << std::setw(2) << static_cast<unsigned int>(digest[offset]);
+  }
+  return output.str();
+}
+
+ArtifactFingerprint FingerprintFileWithOpenSsl(
+    const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::in | std::ios::binary);
+  if (!input.is_open()) {
+    throw std::runtime_error("cannot open artifact for fingerprinting: " +
+                             path.string());
+  }
+  EvpMdContext context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+  if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+    throw std::runtime_error("cannot initialise SHA-256 fingerprinting");
+  }
+  uint64_t size_bytes = 0;
+  std::array<char, 1024U * 1024U> buffer{};
+  while (input) {
+    input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize count = input.gcount();
+    if (count > 0) {
+      const uint64_t unsigned_count = static_cast<uint64_t>(count);
+      if (unsigned_count >
+          (std::numeric_limits<uint64_t>::max)() - size_bytes) {
+        throw std::runtime_error("artifact size exceeds uint64_t: " +
+                                 path.string());
+      }
+      if (EVP_DigestUpdate(context.get(), buffer.data(),
+                           static_cast<size_t>(count)) != 1) {
+        throw std::runtime_error("cannot hash artifact for fingerprinting: " +
+                                 path.string());
+      }
+      size_bytes += unsigned_count;
+    }
+  }
+  if (!input.eof()) {
+    throw std::runtime_error("cannot read artifact for fingerprinting: " +
+                             path.string());
+  }
+  unsigned char digest[EVP_MAX_MD_SIZE] = {};
+  unsigned int digest_length = 0;
+  if (EVP_DigestFinal_ex(context.get(), digest, &digest_length) != 1) {
+    throw std::runtime_error("cannot finalise SHA-256 fingerprinting");
+  }
+  return {size_bytes, DigestToHex(digest, digest_length)};
+}
+
+}  // namespace
+#endif  // HYPERVEC_EVAL_USE_OPENSSL
+
 ArtifactFingerprint FingerprintFile(const std::filesystem::path& path) {
+#if defined(HYPERVEC_EVAL_USE_OPENSSL)
+  return FingerprintFileWithOpenSsl(path);
+#else
   std::ifstream input(path, std::ios::in | std::ios::binary);
   if (!input.is_open()) {
     throw std::runtime_error("cannot open artifact for fingerprinting: " +
@@ -193,6 +261,7 @@ ArtifactFingerprint FingerprintFile(const std::filesystem::path& path) {
                              path.string());
   }
   return {size_bytes, sha256.Finish()};
+#endif
 }
 
 void WriteArtifactJson(std::ostream& output, const std::filesystem::path& path,

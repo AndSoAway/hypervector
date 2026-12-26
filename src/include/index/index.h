@@ -19,8 +19,8 @@
 #include <string>
 
 #define HYPERVEC_VERSION_MAJOR 1
-#define HYPERVEC_VERSION_MINOR 14
-#define HYPERVEC_VERSION_PATCH 1
+#define HYPERVEC_VERSION_MINOR 15
+#define HYPERVEC_VERSION_PATCH 0
 
 // Macro to combine the version components into a single string
 #ifndef HYPERVEC_STRINGIFY

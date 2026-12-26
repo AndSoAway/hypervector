@@ -14,7 +14,7 @@ endif()
 set(HYPERVEC_LANGUAGES CXX)
 
 project(HYPERVEC
-  VERSION 1.14.1
+  VERSION 1.15.0
   DESCRIPTION "A library for efficient similarity search and clustering of dense vectors."
   HOMEPAGE_URL https://github.com/QY-Graph/hypervec
   LANGUAGES CXX)

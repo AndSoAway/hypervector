@@ -237,7 +237,10 @@ MutableBoundedGraph NSGBuilder::Build(
 
   std::vector<NeighborList> neighborhoods(node_count);
   const GraphSearcher searcher(candidate_graph);
-  const size_t workers = std::min(options_.build_threads, node_count);
+  const bool allow_parallel =
+      options_.build_threads > 1 && node_count > 1 && !omp_in_parallel();
+  const size_t workers =
+      allow_parallel ? std::min(options_.build_threads, node_count) : 1;
   if (workers == 1) {
     VisitedTable searched(node_count, false);
     VisitedTable pooled(node_count, false);

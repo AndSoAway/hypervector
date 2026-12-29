@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -180,4 +181,30 @@ TEST(NSWBuildStats, ResetAndCombineCoverNestedCounters) {
   EXPECT_EQ(aggregate.inserted_nodes, 0U);
   EXPECT_EQ(aggregate.search.queries, 0U);
   EXPECT_EQ(aggregate.pruning.accepted, 0U);
+}
+
+TEST(NSWIncrementalBuilder, CommitConcurrentAcceptsStripedLockTable) {
+  const std::vector<float> values = {0.0F, 10.0F, 20.0F, 30.0F};
+  ScalarDistanceComputer distance(values);
+  hypervec::MutableBoundedGraph graph(4, 2);
+  const std::array<hypervec::GraphId, 1> one = {1};
+  const std::array<hypervec::GraphId, 1> zero = {0};
+  graph.SetNeighbors(0, one);
+  graph.SetNeighbors(1, zero);
+  graph.SetNeighbors(2, zero);
+
+  const hypervec::NSWIncrementalBuilder builder(
+      hypervec::NSWBuildOptions{2, true, true});
+  std::vector<std::mutex> striped_locks(1);
+  const std::vector<hypervec::GraphId> selected = {0};
+  hypervec::NSWBuildStats stats;
+  builder.CommitConcurrent(
+      distance, graph, 3, selected,
+      hypervec::Span<std::mutex>(striped_locks.data(), striped_locks.size()),
+      &stats);
+
+  EXPECT_TRUE(Contains(graph.Neighbors(3), 0));
+  EXPECT_TRUE(Contains(graph.Neighbors(0), 3));
+  EXPECT_EQ(stats.inserted_nodes, 1U);
+  EXPECT_EQ(stats.reciprocal_updates, 1U);
 }

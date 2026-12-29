@@ -333,6 +333,34 @@ TEST(NSGBuilder, RejectsInvalidInputsWithoutPublishingStats) {
   EXPECT_EQ(stats.pruned_nodes, 7U);
 }
 
+TEST(NSGBuilder, NestedParallelCallFallsBackToSerialPath) {
+  const std::vector<float> values = {0, 1, 2, 3, 100, 101, 102, 103};
+  const auto candidates = MakeDisconnectedCandidateGraph();
+  hypervec::NSGBuildOptions options{1, 4, 6, true};
+  options.build_threads = 4;
+  hypervec::NSGBuilder builder(options);
+  ScalarDistanceComputer distance(values);
+  int factory_calls = 0;
+
+#pragma omp parallel num_threads(4)
+  {
+#pragma omp single
+    {
+      const auto graph = builder.Build(
+          candidates, distance, 0, nullptr,
+          [&values, &factory_calls] {
+            ++factory_calls;
+            return std::make_unique<ScalarDistanceComputer>(values);
+          });
+      const auto report = hypervec::ValidateGraph(graph, 0);
+      EXPECT_TRUE(report.IsStructurallyValid());
+      EXPECT_EQ(report.reachable_nodes, values.size());
+    }
+  }
+
+  EXPECT_EQ(factory_calls, 0);
+}
+
 TEST(NSGBuildStats, ResetAndCombineAccumulateBuilds) {
   hypervec::NSGBuildStats aggregate;
   hypervec::NSGBuildStats update;

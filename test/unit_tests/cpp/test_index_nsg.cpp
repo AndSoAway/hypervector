@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -405,6 +406,41 @@ TEST(IndexNSG, ValidatesConstructionBuildAndQueryAwareInputs) {
   index.Search(1, database.data(), 1, &empty_distance, &empty_label);
   EXPECT_TRUE(std::isinf(empty_distance));
   EXPECT_EQ(empty_label, -1);
+}
+
+TEST(IndexNSG, EqualDistanceResultsBreakTiesByNodeId) {
+  constexpr size_t kNodeCount = 6;
+  const std::vector<float> values(kNodeCount, 1.0F);
+  std::vector<uint8_t> codes(values.size() * sizeof(float));
+  std::memcpy(codes.data(), values.data(), codes.size());
+  hypervec::InMemoryCodeStore store(sizeof(float));
+  store.Append(static_cast<hypervec::idx_t>(values.size()), codes.data());
+
+  hypervec::NSGIndexOptions options;
+  options.knn_degree = 8;
+  options.max_degree = kNodeCount - 1;
+  options.build_search_width = 8;
+  options.candidate_pool_size = 8;
+  options.ef_search = 2;
+  hypervec::MutableBoundedGraph graph(kNodeCount, options.max_degree);
+  const std::array<hypervec::GraphId, 5> root_neighbors = {1, 2, 3, 4, 5};
+  graph.SetNeighbors(0, root_neighbors);
+  for (hypervec::GraphId node = 1;
+       node < static_cast<hypervec::GraphId>(kNodeCount); ++node) {
+    const std::array<hypervec::GraphId, 1> reverse = {0};
+    graph.SetNeighbors(node, reverse);
+  }
+
+  hypervec::IndexNSGFlat index(1, hypervec::kMetricL2, options);
+  index.RestoreState(std::move(store), std::move(graph), 0);
+  const float query = 0.0F;
+  std::array<float, 2> distances;
+  std::array<hypervec::idx_t, 2> labels;
+  index.Search(1, &query, 2, distances.data(), labels.data());
+
+  EXPECT_EQ(labels, (std::array<hypervec::idx_t, 2>{0, 1}));
+  EXPECT_FLOAT_EQ(distances[0], 1.0F);
+  EXPECT_FLOAT_EQ(distances[1], 1.0F);
 }
 
 TEST(NSGIndexBuildStats, ResetAndCombineCoverBothBuildPhases) {

@@ -189,15 +189,16 @@ void NSWIncrementalBuilder::CommitConcurrent(
     NSWBuildStats* stats) const {
   HYPERVEC_THROW_IF_NOT_MSG(
       node >= 0 && static_cast<size_t>(node) < graph.NodeCount() &&
-          node_locks.size() >= graph.NodeCount(),
-      "NSWIncrementalBuilder: concurrent graph/lock sizes differ");
+          !node_locks.empty(),
+      "NSWIncrementalBuilder: invalid concurrent commit state");
   graph.SetNeighbors(node, neighbors);
   NSWBuildStats local_stats;
   local_stats.inserted_nodes = 1;
   for (GraphId neighbor : neighbors) {
     // A proposal can only name a node from the committed snapshot. Locking
     // that one list protects both the old read and the reciprocal update.
-    std::lock_guard<std::mutex> lock(node_locks[neighbor]);
+    std::lock_guard<std::mutex> lock(
+        node_locks[static_cast<size_t>(neighbor) % node_locks.size()]);
     const PendingNeighborUpdate update = PrepareReciprocal(
         distance, graph, neighbor, node, pruner_, &local_stats);
     graph.SetNeighbors(update.node, update.neighbors);

@@ -82,7 +82,9 @@ class NSWIncrementalBuilder {
 
   /** Concurrent commit for proposals which target only earlier batches.
    * Workers write disjoint new-node lists; each older reciprocal list is
-   * protected independently. Caller pre-sizes graph and lock array. */
+   * protected independently. Caller pre-sizes graph; node_locks may be a
+   * smaller striped table whose entries are selected by node ID modulo
+   * size. */
   void CommitConcurrent(DistanceComputer& distance, MutableGraphStorage& graph,
                         GraphId node, const std::vector<GraphId>& neighbors,
                         Span<std::mutex> node_locks,

@@ -184,12 +184,8 @@ class FlatTopHeap {
 
   void Push(GraphId id, float distance) {
     if (size_ == dis_.size()) {
-      if (distance > dis_[0]) {
-        return;
-      }
-      if (distance == dis_[0]) {
-        heap_replace_top<CMax<float, GraphId>>(size_, dis_.data(), ids_.data(),
-                                               distance, id);
+      if (distance > dis_[0] ||
+          (distance == dis_[0] && id >= ids_[0])) {
         return;
       }
       heap_pop<CMax<float, GraphId>>(size_, dis_.data(), ids_.data());

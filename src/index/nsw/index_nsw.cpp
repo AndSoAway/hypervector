@@ -207,12 +207,17 @@ void IndexNSW::Add(idx_t n, const float* x) {
         MakeTraversalDistance(*quantizer_, code_store_.View());
 
     idx_t first = n_total;
+    const idx_t pending = new_total - n_total;
+    // Avoid nested teams: when called from an existing parallel region the
+    // serial path already owns the caller's thread and skips per-worker state.
+    const bool parallel_enabled =
+        options_.build_threads > 1 && pending > 1 && !omp_in_parallel();
     // Seed a navigable graph before concurrent workers read a fixed snapshot.
     const idx_t bootstrap_end =
-        options_.build_threads == 1
-            ? new_total
-            : std::min(new_total, std::max(n_total, idx_t{256}));
-    for (idx_t node = first; node < bootstrap_end; ++node) {
+        parallel_enabled
+            ? std::min(new_total, std::max(n_total, idx_t{256}))
+            : new_total;
+    const auto append_serial = [&](idx_t node) {
       distance->SetQuery(x + static_cast<size_t>(node - n_total) * d);
       const NSWInsertionResult result = builder_.AddNode(
           *distance, undo_graph, next_entry_point, &staged_stats);
@@ -220,84 +225,99 @@ void IndexNSW::Add(idx_t n, const float* x) {
           result.node_id == node,
           "IndexNSW::Add: graph and vector identifiers diverged");
       next_entry_point = result.entry_point;
+    };
+    for (idx_t node = first; node < bootstrap_end; ++node) {
+      append_serial(node);
     }
 
     first = bootstrap_end;
     if (first < new_total) {
       const int workers = static_cast<int>(
           std::min<idx_t>(options_.build_threads, new_total - first));
-      std::vector<std::unique_ptr<DistanceComputer>> distances;
-      std::vector<NSWBuildStats> worker_stats(workers);
-      distances.reserve(workers);
-      for (int worker = 0; worker < workers; ++worker) {
-        distances.push_back(
-            MakeTraversalDistance(*quantizer_, code_store_.View()));
-      }
-      std::vector<std::mutex> node_locks(static_cast<size_t>(new_total));
-      constexpr idx_t kBatchSize = 256;
-      for (idx_t begin = first; begin < new_total; begin += kBatchSize) {
-        const idx_t end = std::min(new_total, begin + kBatchSize);
-        undo_graph.Resize(static_cast<size_t>(end));
-        std::vector<std::vector<GraphId>> proposals(end - begin);
-        std::vector<std::unique_ptr<VisitedTable>> visited;
-        visited.reserve(workers);
+      if (workers <= 1) {
+        for (idx_t node = first; node < new_total; ++node) {
+          append_serial(node);
+        }
+      } else {
+        std::vector<std::unique_ptr<DistanceComputer>> distances;
+        std::vector<NSWBuildStats> worker_stats(workers);
+        distances.reserve(workers);
         for (int worker = 0; worker < workers; ++worker) {
-          // Sparse visited sets avoid clearing a million entries per batch.
-          visited.push_back(
-              std::make_unique<VisitedTable>(undo_graph.NodeCount(), true));
+          distances.push_back(
+              MakeTraversalDistance(*quantizer_, code_store_.View()));
         }
-        std::exception_ptr error;
-        std::mutex error_mutex;
-        std::atomic<bool> failed{false};
+        // Bound lock-table memory for large indexes; reciprocal updates are
+        // serialized through a striped table selected by node ID.
+        constexpr size_t kMaxNodeLockStripes = 4096;
+        std::vector<std::mutex> node_locks(
+            std::min(static_cast<size_t>(new_total), kMaxNodeLockStripes));
+        constexpr idx_t kBatchSize = 256;
+        for (idx_t begin = first; begin < new_total; begin += kBatchSize) {
+          const idx_t end = std::min(new_total, begin + kBatchSize);
+          undo_graph.Resize(static_cast<size_t>(end));
+          std::vector<std::vector<GraphId>> proposals(end - begin);
+          std::vector<std::unique_ptr<VisitedTable>> visited;
+          visited.reserve(workers);
+          for (int worker = 0; worker < workers; ++worker) {
+            // Sparse visited sets avoid clearing a million entries per batch.
+            visited.push_back(
+                std::make_unique<VisitedTable>(undo_graph.NodeCount(), true));
+          }
+          std::exception_ptr error;
+          std::mutex error_mutex;
+          std::atomic<bool> failed{false};
 #pragma omp parallel for num_threads(workers) schedule(dynamic, 4)
-        for (idx_t node = begin; node < end; ++node) {
-          if (failed.load(std::memory_order_relaxed)) {
-            continue;
-          }
-          const int worker = omp_get_thread_num();
-          try {
-            distances[worker]->SetQuery(
-                x + static_cast<size_t>(node - n_total) * d);
-            proposals[node - begin] = builder_.Propose(
-                *distances[worker], undo_graph, next_entry_point,
-                visited[worker].get(), &worker_stats[worker]);
-          } catch (...) {
-            std::lock_guard<std::mutex> lock(error_mutex);
-            if (error == nullptr) {
-              error = std::current_exception();
+          for (idx_t node = begin; node < end; ++node) {
+            if (failed.load(std::memory_order_relaxed)) {
+              continue;
             }
-            failed.store(true, std::memory_order_relaxed);
+            const int worker = omp_get_thread_num();
+            try {
+              distances[worker]->SetQuery(
+                  x + static_cast<size_t>(node - n_total) * d);
+              proposals[node - begin] = builder_.Propose(
+                  *distances[worker], undo_graph, next_entry_point,
+                  visited[worker].get(), &worker_stats[worker]);
+            } catch (...) {
+              std::lock_guard<std::mutex> lock(error_mutex);
+              if (error == nullptr) {
+                error = std::current_exception();
+              }
+              failed.store(true, std::memory_order_relaxed);
+            }
           }
-        }
-        if (error != nullptr) {
-          std::rethrow_exception(error);
-        }
-        error = nullptr;
-        failed.store(false, std::memory_order_relaxed);
+          if (error != nullptr) {
+            std::rethrow_exception(error);
+          }
+          error = nullptr;
+          failed.store(false, std::memory_order_relaxed);
 #pragma omp parallel for num_threads(workers) schedule(dynamic, 4)
-        for (idx_t node = begin; node < end; ++node) {
-          if (failed.load(std::memory_order_relaxed)) {
-            continue;
-          }
-          const int worker = omp_get_thread_num();
-          try {
-            builder_.CommitConcurrent(
-                *distances[worker], undo_graph, static_cast<GraphId>(node),
-                proposals[node - begin], Span<std::mutex>(node_locks.data(), node_locks.size()), &worker_stats[worker]);
-          } catch (...) {
-            std::lock_guard<std::mutex> lock(error_mutex);
-            if (error == nullptr) {
-              error = std::current_exception();
+          for (idx_t node = begin; node < end; ++node) {
+            if (failed.load(std::memory_order_relaxed)) {
+              continue;
             }
-            failed.store(true, std::memory_order_relaxed);
+            const int worker = omp_get_thread_num();
+            try {
+              builder_.CommitConcurrent(
+                  *distances[worker], undo_graph, static_cast<GraphId>(node),
+                  proposals[node - begin],
+                  Span<std::mutex>(node_locks.data(), node_locks.size()),
+                  &worker_stats[worker]);
+            } catch (...) {
+              std::lock_guard<std::mutex> lock(error_mutex);
+              if (error == nullptr) {
+                error = std::current_exception();
+              }
+              failed.store(true, std::memory_order_relaxed);
+            }
+          }
+          if (error != nullptr) {
+            std::rethrow_exception(error);
           }
         }
-        if (error != nullptr) {
-          std::rethrow_exception(error);
+        for (const NSWBuildStats& stats : worker_stats) {
+          staged_stats.Combine(stats);
         }
-      }
-      for (const NSWBuildStats& stats : worker_stats) {
-        staged_stats.Combine(stats);
       }
     }
   } catch (...) {

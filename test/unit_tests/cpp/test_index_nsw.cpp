@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -111,6 +112,71 @@ class ThrowingQuantizer final : public hypervec::Quantizer {
       hypervec::EncodedVectorView store) const override {
     return std::make_unique<ThrowingDistanceComputer>(store);
   }
+};
+
+class CountingDistanceComputer final : public hypervec::DistanceComputer {
+ public:
+  explicit CountingDistanceComputer(hypervec::EncodedVectorView store)
+      : store_(store) {}
+
+  void SetQuery(const float* query) override { query_ = *query; }
+
+  float operator()(hypervec::idx_t index) override {
+    const float difference = Value(index) - query_;
+    return difference * difference;
+  }
+
+  float symmetric_dis(hypervec::idx_t lhs, hypervec::idx_t rhs) override {
+    const float difference = Value(lhs) - Value(rhs);
+    return difference * difference;
+  }
+
+ private:
+  float Value(hypervec::idx_t index) const {
+    float value = 0.0F;
+    std::memcpy(&value, store_.Code(index), sizeof(value));
+    return value;
+  }
+
+  hypervec::EncodedVectorView store_;
+  float query_ = 0.0F;
+};
+
+class CountingQuantizer final : public hypervec::Quantizer {
+ public:
+  std::string_view TypeName() const noexcept override { return "counting"; }
+  hypervec::idx_t Dimension() const noexcept override { return 1; }
+  hypervec::MetricType Metric() const noexcept override {
+    return hypervec::kMetricL2;
+  }
+  bool NeedsTraining() const noexcept override { return false; }
+  bool IsTrained() const noexcept override { return true; }
+  size_t CodeSize() const noexcept override { return sizeof(float); }
+  size_t DistanceComputerCreations() const noexcept {
+    return creations_.load(std::memory_order_relaxed);
+  }
+
+ protected:
+  void TrainImpl(hypervec::idx_t, const float*) override {}
+
+  void EncodeImpl(hypervec::idx_t count, const float* vectors,
+                  uint8_t* codes) const override {
+    std::memcpy(codes, vectors, static_cast<size_t>(count) * sizeof(float));
+  }
+
+  void DecodeImpl(hypervec::idx_t count, const uint8_t* codes,
+                  float* vectors) const override {
+    std::memcpy(vectors, codes, static_cast<size_t>(count) * sizeof(float));
+  }
+
+  std::unique_ptr<hypervec::DistanceComputer> CreateDistanceComputerImpl(
+      hypervec::EncodedVectorView store) const override {
+    creations_.fetch_add(1, std::memory_order_relaxed);
+    return std::make_unique<CountingDistanceComputer>(store);
+  }
+
+ private:
+  mutable std::atomic<size_t> creations_{0};
 };
 
 }  // namespace
@@ -347,4 +413,66 @@ TEST(IndexNSW, RejectsInvalidConstructionOptions) {
 
   EXPECT_THROW((hypervec::IndexNSW(nullptr, kExhaustiveOptions)),
                hypervec::HypervecException);
+}
+
+TEST(IndexNSW, SingleNodeAppendSkipsParallelWorkerAllocation) {
+  hypervec::NSWIndexOptions options;
+  options.max_degree = 8;
+  options.ef_construction = 16;
+  options.ef_search = 16;
+  options.build_threads = 4;
+  std::vector<float> database(300);
+  for (size_t index = 0; index < database.size(); ++index) {
+    database[index] = static_cast<float>((index * 37U) % 311U);
+  }
+
+  auto quantizer = std::make_unique<CountingQuantizer>();
+  CountingQuantizer* counting = quantizer.get();
+  hypervec::IndexNSW index(std::move(quantizer), options);
+  index.Add(300, database.data());
+
+  const size_t before = counting->DistanceComputerCreations();
+  const std::array<float, 1> appended = {3.0F};
+  index.Add(1, appended.data());
+
+  EXPECT_EQ(counting->DistanceComputerCreations(), before + 1U);
+  EXPECT_EQ(index.n_total, 301);
+  EXPECT_EQ(index.BuildStats().inserted_nodes, 301U);
+  const auto report =
+      hypervec::ValidateGraph(index.Graph(), index.EntryPoint());
+  EXPECT_TRUE(report.IsStructurallyValid());
+  EXPECT_EQ(report.reachable_nodes, 301U);
+}
+
+TEST(IndexNSW, AddInsideOuterParallelRegionUsesSerialPath) {
+  hypervec::NSWIndexOptions options;
+  options.max_degree = 8;
+  options.ef_construction = 16;
+  options.ef_search = 16;
+  options.build_threads = 4;
+  std::vector<float> database(300);
+  for (size_t index = 0; index < database.size(); ++index) {
+    database[index] = static_cast<float>((index * 37U) % 311U);
+  }
+
+  auto quantizer = std::make_unique<CountingQuantizer>();
+  CountingQuantizer* counting = quantizer.get();
+  hypervec::IndexNSW index(std::move(quantizer), options);
+  index.Add(300, database.data());
+
+  const size_t before = counting->DistanceComputerCreations();
+  const std::array<float, 2> appended = {7.0F, 8.0F};
+#pragma omp parallel num_threads(4)
+  {
+#pragma omp single
+    { index.Add(2, appended.data()); }
+  }
+
+  EXPECT_EQ(counting->DistanceComputerCreations(), before + 1U);
+  EXPECT_EQ(index.n_total, 302);
+  EXPECT_EQ(index.BuildStats().inserted_nodes, 302U);
+  const auto report =
+      hypervec::ValidateGraph(index.Graph(), index.EntryPoint());
+  EXPECT_TRUE(report.IsStructurallyValid());
+  EXPECT_EQ(report.reachable_nodes, 302U);
 }

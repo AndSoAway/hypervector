@@ -32,6 +32,12 @@ set(HYPERVEC_TEST_SRC
   test_callback.cpp
   test_utils.cpp
   test_logger.cpp
+  test_search_evaluator.cpp
+  test_exact_ground_truth.cpp
+  test_search_parameters_factory.cpp
+  test_index_factory.cpp
+  test_index_rerank.cpp
+  test_index_build.cpp
   test_mmap.cpp
   test_factory_tools.cpp
   test_distances_simd.cpp

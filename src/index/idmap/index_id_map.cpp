@@ -29,6 +29,13 @@ IndexIDMap::IndexIDMap(Index* index) : Index(index->d, index->metric_type) {
   this->verbose = index->verbose;
 }
 
+IndexIDMap::~IndexIDMap() {
+  if (own_fields) {
+    delete index;
+    index = nullptr;
+  }
+}
+
 idx_t IndexIDMap::to_internal(idx_t id) const {
   auto it = id_map.find(id);
   if (it == id_map.end()) {
@@ -42,6 +49,66 @@ idx_t IndexIDMap::from_internal(idx_t id) const {
     return -1;
   }
   return rev_map[id];
+}
+
+void IndexIDMap::Train(idx_t n, const float* x) {
+  index->Train(n, x);
+  is_trained = index->is_trained;
+}
+
+void IndexIDMap::Train(idx_t n, const float* x, idx_t n_train_q,
+                       const float* xq_train) {
+  index->Train(n, x, n_train_q, xq_train);
+  is_trained = index->is_trained;
+}
+
+void IndexIDMap::Build(idx_t n, const float* x) {
+  HYPERVEC_THROW_IF_NOT_MSG(n > 0, "IndexIDMap::Build: n must be positive");
+  HYPERVEC_THROW_IF_NOT_MSG(x != nullptr,
+                            "IndexIDMap::Build: x must not be null");
+  HYPERVEC_THROW_IF_NOT_MSG(n_total == 0,
+                            "IndexIDMap::Build: index must be empty");
+  index->Build(n, x);
+  HYPERVEC_THROW_IF_NOT_FMT(
+      index->n_total == n,
+      "IndexIDMap::Build: underlying index built an unexpected number of "
+      "vectors (expected %" PRId64 ", got %" PRId64 ")",
+      static_cast<int64_t>(n), static_cast<int64_t>(index->n_total));
+  id_map.clear();
+  rev_map.clear();
+  id_map.reserve(static_cast<size_t>(n));
+  rev_map.reserve(static_cast<size_t>(n));
+  for (idx_t i = 0; i < n; ++i) {
+    id_map.emplace(i, i);
+    rev_map.push_back(i);
+  }
+  n_total = index->n_total;
+  is_trained = index->is_trained;
+}
+
+void IndexIDMap::Build(idx_t n, const float* x, idx_t n_train_q,
+                       const float* xq_train) {
+  HYPERVEC_THROW_IF_NOT_MSG(n > 0, "IndexIDMap::Build: n must be positive");
+  HYPERVEC_THROW_IF_NOT_MSG(x != nullptr,
+                            "IndexIDMap::Build: x must not be null");
+  HYPERVEC_THROW_IF_NOT_MSG(n_total == 0,
+                            "IndexIDMap::Build: index must be empty");
+  index->Build(n, x, n_train_q, xq_train);
+  HYPERVEC_THROW_IF_NOT_FMT(
+      index->n_total == n,
+      "IndexIDMap::Build: underlying index built an unexpected number of "
+      "vectors (expected %" PRId64 ", got %" PRId64 ")",
+      static_cast<int64_t>(n), static_cast<int64_t>(index->n_total));
+  id_map.clear();
+  rev_map.clear();
+  id_map.reserve(static_cast<size_t>(n));
+  rev_map.reserve(static_cast<size_t>(n));
+  for (idx_t i = 0; i < n; ++i) {
+    id_map.emplace(i, i);
+    rev_map.push_back(i);
+  }
+  n_total = index->n_total;
+  is_trained = index->is_trained;
 }
 
 void IndexIDMap::Add(idx_t n, const float* x) {

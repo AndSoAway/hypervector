@@ -772,16 +772,44 @@ void IndexLSH::Add(idx_t n, const float* x) {
     return;
   }
 
-  const size_t signature_count =
-      mul_no_overflow(static_cast<size_t>(n), options_.table_count,
-                      "IndexLSH staged signatures");
+  const size_t table_count = options_.table_count;
+  const size_t signature_count = mul_no_overflow(
+      static_cast<size_t>(n), table_count, "IndexLSH staged signatures");
   std::vector<uint64_t> signatures(signature_count);
-  for (idx_t vector_index = 0; vector_index < n; ++vector_index) {
-    const float* vector = x + static_cast<size_t>(vector_index) * d;
-    ValidateVector(vector, "IndexLSH::Add");
-    for (size_t table = 0; table < options_.table_count; ++table) {
-      signatures[static_cast<size_t>(vector_index) * options_.table_count +
-                 table] = Signature(vector, table, nullptr);
+  {
+    // Signature accumulation stays per-vector scalar-double so parallel chunks
+    // reproduce the serial bit-exact bucket keys. Exceptions are captured per
+    // thread and rethrown before any state is staged.
+    std::exception_ptr parallel_error;
+#pragma omp parallel if (n >= 8192)
+    {
+      std::exception_ptr thread_error;
+#pragma omp for schedule(static)
+      for (idx_t vector_index = 0; vector_index < n; ++vector_index) {
+        if (thread_error) {
+          continue;
+        }
+        try {
+          const float* vector = x + static_cast<size_t>(vector_index) * d;
+          ValidateVector(vector, "IndexLSH::Add");
+          uint64_t* row = signatures.data() +
+                          static_cast<size_t>(vector_index) * table_count;
+          for (size_t table = 0; table < table_count; ++table) {
+            row[table] = Signature(vector, table, nullptr);
+          }
+        } catch (...) {
+          thread_error = std::current_exception();
+        }
+      }
+#pragma omp critical
+      {
+        if (thread_error && !parallel_error) {
+          parallel_error = thread_error;
+        }
+      }
+    }
+    if (parallel_error) {
+      std::rethrow_exception(parallel_error);
     }
   }
 
@@ -793,13 +821,39 @@ void IndexLSH::Add(idx_t n, const float* x) {
   InMemoryCodeStore staged_store = code_store_;
   staged_store.Append(n, encoded.data());
   std::vector<HashTable> staged_tables = tables_;
-  for (idx_t vector_index = 0; vector_index < n; ++vector_index) {
-    const idx_t id = n_total + vector_index;
-    for (size_t table = 0; table < options_.table_count; ++table) {
-      const uint64_t signature =
-          signatures[static_cast<size_t>(vector_index) * options_.table_count +
-                     table];
-      staged_tables[table][signature].push_back(id);
+  {
+    // Each hash table owns an independent map, so insertion parallelizes
+    // across tables without contention.
+    std::exception_ptr parallel_error;
+#pragma omp parallel if (table_count > 1)
+    {
+      std::exception_ptr thread_error;
+#pragma omp for schedule(static)
+      for (size_t table = 0; table < table_count; ++table) {
+        if (thread_error) {
+          continue;
+        }
+        try {
+          HashTable& target = staged_tables[table];
+          for (idx_t vector_index = 0; vector_index < n; ++vector_index) {
+            const uint64_t signature =
+                signatures[static_cast<size_t>(vector_index) * table_count +
+                           table];
+            target[signature].push_back(n_total + vector_index);
+          }
+        } catch (...) {
+          thread_error = std::current_exception();
+        }
+      }
+#pragma omp critical
+      {
+        if (thread_error && !parallel_error) {
+          parallel_error = thread_error;
+        }
+      }
+    }
+    if (parallel_error) {
+      std::rethrow_exception(parallel_error);
     }
   }
 
@@ -1075,15 +1129,82 @@ void IndexLSH::RestoreState(InMemoryCodeStore code_store,
         "IndexLSH::RestoreState: hyperplane values must be finite");
   }
 
-  std::vector<HashTable> staged_tables(options_.table_count);
-  std::vector<float> decoded(static_cast<size_t>(d));
-  for (idx_t id = 0; id < code_store.Size(); ++id) {
-    quantizer_.Decode(1, code_store.Code(id), decoded.data());
-    ValidateVector(decoded.data(), "IndexLSH::RestoreState");
-    for (size_t table = 0; table < options_.table_count; ++table) {
-      const uint64_t signature =
-          SignatureWithHyperplanes(decoded.data(), table, hyperplanes, nullptr);
-      staged_tables[table][signature].push_back(id);
+  const idx_t restored_count = code_store.Size();
+  const size_t table_count = options_.table_count;
+  std::vector<HashTable> staged_tables(table_count);
+  std::vector<uint64_t> signatures(mul_no_overflow(
+      static_cast<size_t>(restored_count), table_count,
+      "IndexLSH restored signature count"));
+  {
+    std::exception_ptr parallel_error;
+#pragma omp parallel if (restored_count >= 8192)
+    {
+      std::exception_ptr thread_error;
+      std::vector<float> decoded;
+      try {
+        decoded.resize(static_cast<size_t>(d));
+      } catch (...) {
+        thread_error = std::current_exception();
+      }
+#pragma omp for schedule(static)
+      for (idx_t id = 0; id < restored_count; ++id) {
+        if (thread_error) {
+          continue;
+        }
+        try {
+          quantizer_.Decode(1, code_store.Code(id), decoded.data());
+          ValidateVector(decoded.data(), "IndexLSH::RestoreState");
+          uint64_t* row =
+              signatures.data() + static_cast<size_t>(id) * table_count;
+          for (size_t table = 0; table < table_count; ++table) {
+            row[table] = SignatureWithHyperplanes(decoded.data(), table,
+                                                  hyperplanes, nullptr);
+          }
+        } catch (...) {
+          thread_error = std::current_exception();
+        }
+      }
+#pragma omp critical
+      {
+        if (thread_error && !parallel_error) {
+          parallel_error = thread_error;
+        }
+      }
+    }
+    if (parallel_error) {
+      std::rethrow_exception(parallel_error);
+    }
+  }
+  {
+    std::exception_ptr parallel_error;
+#pragma omp parallel if (table_count > 1)
+    {
+      std::exception_ptr thread_error;
+#pragma omp for schedule(static)
+      for (size_t table = 0; table < table_count; ++table) {
+        if (thread_error) {
+          continue;
+        }
+        try {
+          HashTable& target = staged_tables[table];
+          for (idx_t id = 0; id < restored_count; ++id) {
+            const uint64_t signature =
+                signatures[static_cast<size_t>(id) * table_count + table];
+            target[signature].push_back(id);
+          }
+        } catch (...) {
+          thread_error = std::current_exception();
+        }
+      }
+#pragma omp critical
+      {
+        if (thread_error && !parallel_error) {
+          parallel_error = thread_error;
+        }
+      }
+    }
+    if (parallel_error) {
+      std::rethrow_exception(parallel_error);
     }
   }
 

@@ -17,6 +17,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -317,4 +318,54 @@ TEST(IndexIVFPQ, RejectsNonL2Metric) {
   EXPECT_THROW(
     hypervec::IndexIVFPQ(8, 4, 4, 8, hypervec::kMetricInnerProduct),
     hypervec::HypervecException);
+}
+
+TEST(IndexIVFPQ, ChunkedResidualEncodingMatchesReferenceEncoding) {
+  // Exceeds the 4096-row residual chunk so AddWithIds exercises multiple
+  // chunked batch encodes.
+  const hypervec::idx_t d = 16, nb = 5000, nlist = 8, M = 4;
+  const int nbits = 6;
+  const auto base = RandomVectors(nb, d, 123, 5.0F);
+
+  hypervec::IndexIVFPQ index(d, nlist, M, nbits);
+  index.Train(nb, base.data());
+  std::vector<hypervec::idx_t> ids(static_cast<size_t>(nb));
+  for (hypervec::idx_t i = 0; i < nb; ++i) {
+    ids[static_cast<size_t>(i)] = 10000 + i;
+  }
+  index.AddWithIds(nb, base.data(), ids.data());
+  ASSERT_EQ(index.n_total, nb);
+
+  const size_t code_size = index.invlists->code_size;
+  std::vector<uint8_t> expected(static_cast<size_t>(nb) * code_size);
+  index.EncodeVectors(nb, base.data(), expected.data());
+
+  size_t matched = 0;
+  for (size_t list = 0; list < static_cast<size_t>(index.nlist); ++list) {
+    const size_t count = index.invlists->list_size(list);
+    const uint8_t* codes = index.invlists->get_codes(list);
+    const hypervec::idx_t* list_ids = index.invlists->get_ids(list);
+    for (size_t j = 0; j < count; ++j) {
+      const hypervec::idx_t row = list_ids[j] - 10000;
+      ASSERT_GE(row, 0);
+      ASSERT_LT(row, nb);
+      EXPECT_EQ(std::memcmp(codes + j * code_size,
+                            expected.data() + static_cast<size_t>(row) * code_size,
+                            code_size),
+                0);
+      ++matched;
+    }
+    index.invlists->release_codes(list, codes);
+    index.invlists->release_ids(list, list_ids);
+  }
+  EXPECT_EQ(matched, static_cast<size_t>(nb));
+
+  hypervec::IVFSearchParameters params;
+  params.nprobe = static_cast<hypervec::idx_t>(nlist);
+  std::vector<float> distances(5);
+  std::vector<hypervec::idx_t> labels(5);
+  index.Search(1, base.data(), 5, distances.data(), labels.data(), &params);
+  for (hypervec::idx_t label : labels) {
+    EXPECT_TRUE(label == -1 || (label >= 10000 && label < 10000 + nb));
+  }
 }

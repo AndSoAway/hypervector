@@ -384,21 +384,32 @@ void IndexIVFPQ::AddWithIds(idx_t n, const float* x, const idx_t* xids) {
   std::vector<uint8_t> codes(code_bytes);
 
   if (by_residual) {
-    // Encode residuals; reuse a single per-vector buffer to keep allocation
-    // out of the hot path. We could batch via pq.ComputeCodes after building
-    // the full residual matrix, but the matrix would be n*d floats which can
-    // dwarf the codes themselves; per-vector keeps memory bounded.
-    std::vector<float> residual(static_cast<size_t>(d));
-    for (idx_t i = 0; i < n; i++) {
-      const float* c =
-          centroids.data() + centroid_ids[static_cast<size_t>(i)] * d;
-      const float* xi = x + i * d;
-      for (idx_t j = 0; j < d; j++) {
-        residual[static_cast<size_t>(j)] = xi[j] - c[j];
+    // Encode residuals in bounded chunks so ComputeCodes can parallelize a
+    // batch without materializing all n residuals at once. Per-row Encode(1)
+    // calls would enter an OpenMP region for every vector.
+    constexpr idx_t kResidualChunk = 4096;
+    const idx_t chunk_rows =
+        std::max<idx_t>(1, std::min(n, kResidualChunk));
+    std::vector<float> residuals(
+        mul_no_overflow(static_cast<size_t>(chunk_rows),
+                        static_cast<size_t>(d),
+                        "IndexIVFPQ::AddWithIds residual chunk"));
+    const size_t code_size = quantizer.CodeSize();
+    for (idx_t base = 0; base < n; base += chunk_rows) {
+      const idx_t count = std::min(chunk_rows, n - base);
+      for (idx_t i = 0; i < count; i++) {
+        const idx_t row = base + i;
+        const float* c =
+            centroids.data() + centroid_ids[static_cast<size_t>(row)] * d;
+        const float* xi = x + row * d;
+        float* ri = residuals.data() + static_cast<size_t>(i) * d;
+        for (idx_t j = 0; j < d; j++) {
+          ri[j] = xi[j] - c[j];
+        }
       }
       quantizer.Encode(
-          1, residual.data(),
-          codes.data() + static_cast<size_t>(i) * quantizer.CodeSize());
+          count, residuals.data(),
+          codes.data() + static_cast<size_t>(base) * code_size);
     }
   } else {
     quantizer.Encode(n, x, codes.data());

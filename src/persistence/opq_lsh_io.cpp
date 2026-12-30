@@ -51,8 +51,10 @@ static void write_transform(const VectorTransform& transform, IOWriter* f) {
     HYPERVEC_THROW_IF_NOT_MSG(
         opq->parameters.iterations > 0 &&
             opq->parameters.pq_parameters.niter > 0 &&
-            opq->parameters.pq_parameters.nredo > 0,
-        "OPQMatrix serialize: training parameters must be positive");
+            opq->parameters.pq_parameters.nredo > 0 &&
+            opq->parameters.max_training_rows >= 0 &&
+            opq->parameters.pq_parameters.max_points_per_centroid >= 0,
+        "OPQMatrix serialize: training parameters must be valid");
     HYPERVEC_THROW_IF_NOT_MSG(
         opq->d_in == opq->d_out && opq->is_orthonormal && opq->bias.empty(),
         "OPQMatrix serialize: transform must be an unbiased orthogonal "
@@ -67,6 +69,8 @@ static void write_transform(const VectorTransform& transform, IOWriter* f) {
     WRITE1(opq->parameters.pq_parameters.nredo);
     const uint8_t verbose = opq->parameters.pq_parameters.verbose;
     WRITE1(verbose);
+    WRITE1(opq->parameters.max_training_rows);
+    WRITE1(opq->parameters.pq_parameters.max_points_per_centroid);
     write_linear_transform(*opq, f);
     return;
   }
@@ -177,8 +181,13 @@ std::unique_ptr<VectorTransform> ReadTransform(IOReader* f) {
     READ1(parameters.pq_parameters.seed);
     READ1(parameters.pq_parameters.nredo);
     parameters.pq_parameters.verbose = ReadBool(f);
+    READ1(parameters.max_training_rows);
+    READ1(parameters.pq_parameters.max_points_per_centroid);
     HYPERVEC_THROW_IF_NOT_MSG(parameters.iterations > 0 && parameters.pq_parameters.niter > 0 &&
-                             parameters.pq_parameters.nredo > 0, "OPQ deserialize: invalid training parameters");
+                             parameters.pq_parameters.nredo > 0 &&
+                             parameters.max_training_rows >= 0 &&
+                             parameters.pq_parameters.max_points_per_centroid >= 0,
+                             "OPQ deserialize: invalid training parameters");
   }
   idx_t in, out;
   READ1(in); READ1(out);
@@ -272,18 +281,20 @@ std::unique_ptr<Index> ReadOPQBody(const Index& header, IOReader* f,
       "opq deserialize: expected OPQMatrix and IndexIVFPQ components");
   HYPERVEC_THROW_IF_NOT_MSG(
       rotation->parameters.iterations == options.opq_iterations &&
+          rotation->parameters.max_training_rows ==
+              options.opq_training_rows &&
           rotation->parameters.pq_parameters.niter ==
               options.pq_parameters.niter &&
           rotation->parameters.pq_parameters.seed ==
               options.pq_parameters.seed &&
           rotation->parameters.pq_parameters.nredo ==
               options.pq_parameters.nredo &&
+          rotation->parameters.pq_parameters.max_points_per_centroid ==
+              options.pq_parameters.max_points_per_centroid &&
           rotation->parameters.pq_parameters.verbose ==
               options.pq_parameters.verbose,
       "opq deserialize: persisted OPQ options do not match the rotation");
-  rotation->parameters.max_training_rows = options.opq_training_rows;
-  rotation->parameters.pq_parameters.max_points_per_centroid =
-      options.pq_parameters.max_points_per_centroid;
+  ivf->pq_parameters = options.pq_parameters;
 
   wrapper->transform.release();
   wrapper->index.release();

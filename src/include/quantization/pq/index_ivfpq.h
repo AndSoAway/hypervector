@@ -40,6 +40,10 @@ struct IndexIVFPQ : IndexIVF {
   /// Embedded product quantizer (trained on residuals when by_residual=true).
   ProductQuantizer pq;
 
+  /// Training parameters forwarded to the embedded PQ by Train().
+  /// Persisted OPQ indexes restore this from their saved options.
+  PQParameters pq_parameters;
+
   /// If true, PQ encodes residuals (x - c_i); if false, raw x. Default true.
   bool by_residual = true;
 

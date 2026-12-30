@@ -98,6 +98,7 @@ std::unique_ptr<IndexIVFPQ> MakeIVF(idx_t dimension,
   ValidateOPQOptions(dimension, options, metric);
   auto ivf = std::make_unique<IndexIVFPQ>(
       dimension, options.nlist, options.m_pq, options.nbits, kMetricL2);
+  ivf->pq_parameters = options.pq_parameters;
   // OPQ learns a rotation for raw vectors; the routed scan shares one PQ
   // table across all probed lists and therefore requires non-residual codes.
   ivf->by_residual = false;
@@ -541,6 +542,7 @@ void IndexOPQ::ValidateComponents() const {
       "IndexOPQ: internal OPQ training rows do not match options");
   ValidatePQParameters(rotation->parameters.pq_parameters,
                        options_.pq_parameters);
+  ValidatePQParameters(ivf->pq_parameters, options_.pq_parameters);
 }
 
 void IndexOPQ::ValidateReady() const {

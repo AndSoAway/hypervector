@@ -381,30 +381,56 @@ void IndexNSW::Search(idx_t n, const float* x, idx_t k, float* distances,
   // Queries are independent: every OpenMP thread owns its distance computer,
   // visited table and searcher view; result rows are disjoint and the graph
   // stays read-only, so parallelize when the caller enables more threads.
+  std::exception_ptr search_error;
+  std::mutex search_error_mutex;
 #pragma omp parallel
   {
-    std::unique_ptr<DistanceComputer> distance =
-        MakeTraversalDistance(*quantizer_, code_store_.View());
-    const GraphSearcher searcher(graph_);
-    VisitedTable visited(graph_.NodeCount(), false);
+    std::unique_ptr<DistanceComputer> distance;
+    std::unique_ptr<VisitedTable> visited;
+    std::unique_ptr<GraphSearcher> searcher;
+    bool ready = true;
+    try {
+      distance = MakeTraversalDistance(*quantizer_, code_store_.View());
+      searcher = std::make_unique<GraphSearcher>(graph_);
+      visited = std::make_unique<VisitedTable>(graph_.NodeCount(), false);
+    } catch (...) {
+      ready = false;
+      std::lock_guard<std::mutex> lock(search_error_mutex);
+      if (!search_error) {
+        search_error = std::current_exception();
+      }
+    }
     const GraphId entry_points[] = {entry_point_};
 #pragma omp for schedule(dynamic)
     for (idx_t query = 0; query < n; ++query) {
-      distance->SetQuery(x + static_cast<size_t>(query) * d);
-      const std::vector<GraphSearchResult> results = searcher.Search(
-          *distance, Span<const GraphId>(entry_points, 1),
-          GraphSearchOptions{ef_search, check_relative_distance, selector},
-          &visited);
-      const size_t result_count =
-          std::min(results.size(), static_cast<size_t>(k));
-      const size_t output_offset =
-          static_cast<size_t>(query) * static_cast<size_t>(k);
-      for (size_t result = 0; result < result_count; ++result) {
-        distances[output_offset + result] =
-            ExternalDistance(results[result].distance, metric_type);
-        labels[output_offset + result] = results[result].id;
+      if (!ready) {
+        continue;
+      }
+      try {
+        distance->SetQuery(x + static_cast<size_t>(query) * d);
+        const std::vector<GraphSearchResult> results = searcher->Search(
+            *distance, Span<const GraphId>(entry_points, 1),
+            GraphSearchOptions{ef_search, check_relative_distance, selector},
+            visited.get());
+        const size_t result_count =
+            std::min(results.size(), static_cast<size_t>(k));
+        const size_t output_offset =
+            static_cast<size_t>(query) * static_cast<size_t>(k);
+        for (size_t result = 0; result < result_count; ++result) {
+          distances[output_offset + result] =
+              ExternalDistance(results[result].distance, metric_type);
+          labels[output_offset + result] = results[result].id;
+        }
+      } catch (...) {
+        std::lock_guard<std::mutex> lock(search_error_mutex);
+        if (!search_error) {
+          search_error = std::current_exception();
+        }
       }
     }
+  }
+  if (search_error) {
+    std::rethrow_exception(search_error);
   }
 }
 

@@ -485,4 +485,47 @@ TEST(RaBitQQuantizer, BatchDistancesMatchScalarWithUnalignedCodesAndTail) {
   }
 }
 
+TEST(RaBitQQuantizer, PopcntKernelsHandleUnalignedCodeAndPlanes) {
+  constexpr size_t kBitBytes = 16;
+  constexpr size_t kBitCount = 16;
+  const uint64_t code_words[2] = {0x0123456789ABCDEFULL,
+                                  0x0FEDCBA987654321ULL};
+  const uint64_t planes[4 * 2] = {
+      0x00FF00FF00FF00FFULL, 0x0F0F0F0F0F0F0F0FULL,
+      0x1111222233334444ULL, 0x5555666677778888ULL,
+      0xAAAAAAAA55555555ULL, 0xFFFF0000FFFF0000ULL,
+      0x8000000000000001ULL, 0x123456789ABCDEF0ULL};
+  const auto expected =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::NONE>(
+          reinterpret_cast<const uint8_t*>(code_words),
+          reinterpret_cast<const uint8_t*>(planes), kBitBytes, kBitCount);
+
+  std::vector<uint8_t> code_storage(kBitBytes + 3, 0);
+  std::vector<uint8_t> plane_storage(4 * kBitBytes + 3, 0);
+  uint8_t* code = code_storage.data() + 1;
+  uint8_t* plane_bytes = plane_storage.data() + 1;
+  std::memcpy(code, code_words, kBitBytes);
+  std::memcpy(plane_bytes, planes, 4 * kBitBytes);
+
+  const auto scalar =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::NONE>(
+          code, plane_bytes, kBitBytes, kBitCount);
+  EXPECT_EQ(scalar.ones, expected.ones);
+  EXPECT_EQ(scalar.cross, expected.cross);
+#if defined(COMPILE_SIMD_AVX2) && defined(__x86_64__)
+  const auto avx2 =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::AVX2>(
+          code, plane_bytes, kBitBytes, kBitCount);
+  EXPECT_EQ(avx2.ones, expected.ones);
+  EXPECT_EQ(avx2.cross, expected.cross);
+#endif
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  const auto neon =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::ARM_NEON>(
+          code, plane_bytes, kBitBytes, kBitCount);
+  EXPECT_EQ(neon.ones, expected.ones);
+  EXPECT_EQ(neon.cross, expected.cross);
+#endif
+}
+
 }  // namespace

@@ -181,6 +181,26 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
     HYPERVEC_THROW_IF_NOT_MSG(
         std::isfinite(coarse_distance) && coarse_distance >= 0.0F,
         "RaBitQ scanner coarse distance is invalid");
+    // SearchPreassigned permits callers to omit Dq (passing nullptr, which
+    // becomes 0.0F) and does not guarantee its accuracy. Recompute the
+    // residual norm from the centroid so distances stay correct either way.
+    const float* centroid =
+        coarse_centroids_.data() + static_cast<size_t>(list_no) * dimension_;
+    double residual_norm_squared = 0.0;
+    for (idx_t i = 0; i < dimension_; ++i) {
+      const double difference =
+          static_cast<double>(query_[i]) - static_cast<double>(centroid[i]);
+      HYPERVEC_THROW_IF_NOT_FMT(
+          std::isfinite(difference),
+          "RaBitQ scanner non-finite residual value at offset %zu",
+          static_cast<size_t>(i));
+      residual_norm_squared += difference * difference;
+    }
+    HYPERVEC_THROW_IF_NOT_MSG(
+        std::isfinite(residual_norm_squared) &&
+            residual_norm_squared <=
+                static_cast<double>((std::numeric_limits<float>::max)()),
+        "RaBitQ scanner residual norm is not representable");
     const size_t rotated_dimension = quantizer_.RotatedDimension();
     const float* rotated_centroid =
         rotated_centroids_->data() +
@@ -189,8 +209,7 @@ class RaBitQInvertedListScanner final : public InvertedListScanner {
       residual_rotated_query_[i] =
           transformed_query_[i] - rotated_centroid[i];
     }
-    // The IVF assignment already computed ||q-c||^2.
-    query_norm_squared_ = coarse_distance;
+    query_norm_squared_ = static_cast<float>(residual_norm_squared);
     quantizer_.PrepareSimdQuery(residual_rotated_query_.data(), &simd_ctx_);
     query_ready_ = true;
   }

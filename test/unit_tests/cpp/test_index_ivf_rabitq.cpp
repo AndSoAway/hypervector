@@ -184,13 +184,21 @@ TEST(IndexIVFRaBitQ, ExactRowsRemainNearestWithAllListsProbed) {
     }
     std::vector<uint8_t> self_code(index.rabitq->CodeSize());
     index.EncodeVectors(1, query, self_code.data());
-    std::vector<float> rotated(index.rabitq->RotatedDimension());
-    index.rabitq->Transform(residual.data(), rotated.data());
+    // The scanner uses the cached-rotation path R(q) - R(c), which is
+    // mathematically equal to R(q - c) but can round slightly differently.
+    std::vector<float> rotated_query(index.rabitq->RotatedDimension());
+    std::vector<float> rotated_centroid(index.rabitq->RotatedDimension());
+    index.rabitq->Transform(query, rotated_query.data());
+    index.rabitq->Transform(centroid, rotated_centroid.data());
+    for (size_t i = 0; i < rotated_query.size(); ++i) {
+      rotated_query[i] -= rotated_centroid[i];
+    }
     hypervec::RaBitQQuantizer::SimdQueryContext ctx;
-    index.rabitq->PrepareSimdQuery(rotated.data(), &ctx);
+    index.rabitq->PrepareSimdQuery(rotated_query.data(), &ctx);
     const float direct = index.rabitq->EstimateSquaredDistancePopcnt(
         static_cast<float>(norm), self_code.data(), ctx);
-    EXPECT_NEAR(distance, direct, 1e-4F * (1.0F + std::abs(direct)));
+    EXPECT_NEAR(distance, direct, 1e-4F * (1.0F + std::abs(direct)))
+        << "row=" << expected << " centroid=" << centroid_id;
     float scale = 0.0F;
     std::memcpy(&scale,
                 self_code.data() + index.rabitq->BitBytes() + sizeof(float),
@@ -413,4 +421,50 @@ TEST(IndexIVFRaBitQ, RotatedCacheIsRebuiltAfterRetraining) {
   fresh.Search(7, queries.data(), 5, b.data(), bi.data());
   EXPECT_EQ(a, b);
   EXPECT_EQ(ai, bi);
+}
+
+TEST(IndexIVFRaBitQ, SearchPreassignedRecomputesResidualNormWithoutDq) {
+  constexpr hypervec::idx_t dimension = 16;
+  constexpr hypervec::idx_t count = 96;
+  constexpr hypervec::idx_t query_count = 4;
+  constexpr hypervec::idx_t neighbor_count = 5;
+  const std::vector<float> database =
+      RandomVectors(count, dimension, 1101);
+  const std::vector<float> queries =
+      RandomVectors(query_count, dimension, 1102);
+  hypervec::IndexIVFRaBitQ index(dimension, 4, 1234, 3);
+  index.Train(count, database.data());
+  index.Add(count, database.data());
+
+  const hypervec::idx_t nprobe = index.nlist;
+  const size_t assignments =
+      static_cast<size_t>(query_count * nprobe);
+  std::vector<float> centroid_distances(assignments);
+  std::vector<hypervec::idx_t> list_ids(assignments);
+  index.FindNearestCentroids(query_count, queries.data(), nprobe,
+                             centroid_distances.data(), list_ids.data());
+
+  hypervec::IVFSearchParameters parameters;
+  parameters.nprobe = nprobe;
+  const size_t result_count =
+      static_cast<size_t>(query_count * neighbor_count);
+  std::vector<float> expected_distances(result_count);
+  std::vector<hypervec::idx_t> expected_labels(result_count);
+  index.Search(query_count, queries.data(), neighbor_count,
+               expected_distances.data(), expected_labels.data(), &parameters);
+
+  const std::vector<float> stale_distances(assignments, 123.0F);
+  for (const float* coarse : {static_cast<const float*>(nullptr),
+                              stale_distances.data()}) {
+    std::vector<float> actual_distances(result_count);
+    std::vector<hypervec::idx_t> actual_labels(result_count);
+    index.SearchPreassigned(query_count, queries.data(), neighbor_count,
+                            list_ids.data(), coarse, actual_distances.data(),
+                            actual_labels.data(), nprobe, nullptr);
+    EXPECT_EQ(actual_labels, expected_labels);
+    for (size_t i = 0; i < result_count; ++i) {
+      EXPECT_NEAR(actual_distances[i], expected_distances[i],
+                  1e-4F * (1.0F + std::abs(expected_distances[i])));
+    }
+  }
 }

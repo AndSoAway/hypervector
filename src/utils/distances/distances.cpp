@@ -16,6 +16,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <memory>
+#include <mutex>
 
 #ifdef __AVX2__
 #include <immintrin.h>
@@ -281,7 +284,8 @@ void exhaustive_inner_product_blas(const float* x, const float* y, size_t d,
   /* block sizes */
   const size_t bs_x = distance_compute_blas_query_bs;
   const size_t bs_y = distance_compute_blas_database_bs;
-  std::unique_ptr<float[]> ip_block(new float[bs_x * bs_y]);
+  std::unique_ptr<float[]> ip_block(new float[
+      std::min(bs_x, nx) * std::min(bs_y, ny)]);
 
   for (size_t i0 = 0; i0 < nx; i0 += bs_x) {
     size_t i1 = i0 + bs_x;
@@ -327,7 +331,8 @@ void exhaustive_L2sqr_blas_default_impl(const float* x, const float* y,
   const size_t bs_x = distance_compute_blas_query_bs;
   const size_t bs_y = distance_compute_blas_database_bs;
   // const size_t bs_x = 16, bs_y = 16;
-  std::unique_ptr<float[]> ip_block(new float[bs_x * bs_y]);
+  std::unique_ptr<float[]> ip_block(new float[
+      std::min(bs_x, nx) * std::min(bs_y, ny)]);
   std::unique_ptr<float[]> x_norms(new float[nx]);
   std::unique_ptr<float[]> del2;
 
@@ -407,7 +412,8 @@ void exhaustive_L2sqr_blas_cmax_avx2(
   const size_t bs_x = distance_compute_blas_query_bs;
   const size_t bs_y = distance_compute_blas_database_bs;
   // const size_t bs_x = 16, bs_y = 16;
-  std::unique_ptr<float[]> ip_block(new float[bs_x * bs_y]);
+  std::unique_ptr<float[]> ip_block(new float[
+      std::min(bs_x, nx) * std::min(bs_y, ny)]);
   std::unique_ptr<float[]> x_norms(new float[nx]);
   std::unique_ptr<float[]> del2;
 
@@ -587,7 +593,8 @@ void exhaustive_L2sqr_blas_cmax_sve(
   const size_t bs_x = distance_compute_blas_query_bs;
   const size_t bs_y = distance_compute_blas_database_bs;
   // const size_t bs_x = 16, bs_y = 16;
-  std::unique_ptr<float[]> ip_block(new float[bs_x * bs_y]);
+  std::unique_ptr<float[]> ip_block(new float[
+      std::min(bs_x, nx) * std::min(bs_y, ny)]);
   std::unique_ptr<float[]> x_norms(new float[nx]);
   std::unique_ptr<float[]> del2;
 
@@ -766,11 +773,20 @@ struct Run_search_inner_product {
   template <class BlockResultHandler>
   void f(BlockResultHandler& res, const float* x, const float* y, size_t d,
          size_t nx, size_t ny) {
-    if (res.sel || nx < distance_compute_blas_threshold) {
+    if (res.sel || ny == 0 || nx < distance_compute_blas_threshold) {
       exhaustive_inner_product_seq(x, y, d, nx, ny, res);
     } else {
       exhaustive_inner_product_blas(x, y, d, nx, ny, res);
     }
+  }
+};
+
+struct Run_search_inner_product_blas {
+  using T = void;
+  template <class BlockResultHandler>
+  void f(BlockResultHandler& res, const float* x, const float* y, size_t d,
+         size_t nx, size_t ny) {
+    exhaustive_inner_product_blas(x, y, d, nx, ny, res);
   }
 };
 
@@ -779,11 +795,20 @@ struct Run_search_L2sqr {
   template <class BlockResultHandler>
   void f(BlockResultHandler& res, const float* x, const float* y, size_t d,
          size_t nx, size_t ny, const float* y_norm2) {
-    if (res.sel || nx < distance_compute_blas_threshold) {
+    if (res.sel || ny == 0 || nx < distance_compute_blas_threshold) {
       exhaustive_L2sqr_seq(x, y, d, nx, ny, res);
     } else {
       exhaustive_L2sqr_blas(x, y, d, nx, ny, res, y_norm2);
     }
+  }
+};
+
+struct Run_search_L2sqr_blas {
+  using T = void;
+  template <class BlockResultHandler>
+  void f(BlockResultHandler& res, const float* x, const float* y, size_t d,
+         size_t nx, size_t ny, const float* y_norm2) {
+    exhaustive_L2sqr_blas(x, y, d, nx, ny, res, y_norm2);
   }
 };
 
@@ -804,9 +829,14 @@ void knn_inner_product(const float* x, const float* y, size_t d, size_t nx,
   int64_t imin = 0;
   if (auto selr = dynamic_cast<const IDSelectorRange*>(sel)) {
     imin = std::max(selr->imin, int64_t(0));
-    int64_t imax = std::min(selr->imax, int64_t(ny));
-    ny = imax - imin;
-    y += d * imin;
+    const int64_t imax =
+        std::min(selr->imax, static_cast<int64_t>(ny));
+    if (imin >= imax) {
+      ny = 0;
+    } else {
+      y += static_cast<size_t>(imin) * d;
+      ny = static_cast<size_t>(imax - imin);
+    }
     sel = nullptr;
   }
   if (auto sela = dynamic_cast<const IDSelectorArray*>(sel)) {
@@ -815,9 +845,43 @@ void knn_inner_product(const float* x, const float* y, size_t d, size_t nx,
     return;
   }
 
-  Run_search_inner_product r;
-  dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricInnerProduct, sel, r, x,
-                             y, d, nx, ny);
+  // The linked OpenBLAS build (r0.3.15 here) is compiled SINGLE_THREADED, so
+  // exhaustive_*_blas runs its gemm/post/heap stages on one core even when
+  // the caller enabled more OpenMP threads. Split the query dimension into
+  // per-thread slices; each slice runs the complete single-threaded BLAS
+  // path over disjoint result rows (ids stay global, so no fixup needed).
+  // With a genuinely multi-threaded BLAS the slices simply share its pool.
+  const int max_threads = omp_get_max_threads();
+  if (!sel && ny > 0 && nx >= (size_t)distance_compute_blas_threshold &&
+      max_threads > 1) {
+    std::exception_ptr error;
+    std::mutex error_mutex;
+#pragma omp parallel for schedule(static) num_threads(max_threads)
+    for (int64_t slice = 0; slice < max_threads; ++slice) {
+      const int64_t lo = nx * slice / max_threads;
+      const int64_t hi = nx * (slice + 1) / max_threads;
+      if (hi > lo) {
+        try {
+          Run_search_inner_product_blas r;
+          dispatch_knn_ResultHandler(hi - lo, vals + lo * k, ids + lo * k, k,
+                                     kMetricInnerProduct, nullptr, r,
+                                     x + lo * d, y, d, hi - lo, ny);
+        } catch (...) {
+          std::lock_guard<std::mutex> guard(error_mutex);
+          if (error == nullptr) {
+            error = std::current_exception();
+          }
+        }
+      }
+    }
+    if (error != nullptr) {
+      std::rethrow_exception(error);
+    }
+  } else {
+    Run_search_inner_product r;
+    dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricInnerProduct, sel, r,
+                               x, y, d, nx, ny);
+  }
 
   if (imin != 0) {
     for (size_t i = 0; i < nx * k; i++) {
@@ -841,9 +905,17 @@ void knn_L2sqr(const float* x, const float* y, size_t d, size_t nx, size_t ny,
   int64_t imin = 0;
   if (auto selr = dynamic_cast<const IDSelectorRange*>(sel)) {
     imin = std::max(selr->imin, int64_t(0));
-    int64_t imax = std::min(selr->imax, int64_t(ny));
-    ny = imax - imin;
-    y += d * imin;
+    const int64_t imax =
+        std::min(selr->imax, static_cast<int64_t>(ny));
+    if (imin >= imax) {
+      ny = 0;
+    } else {
+      y += static_cast<size_t>(imin) * d;
+      if (y_norm2 != nullptr) {
+        y_norm2 += imin;
+      }
+      ny = static_cast<size_t>(imax - imin);
+    }
     sel = nullptr;
   }
   if (auto sela = dynamic_cast<const IDSelectorArray*>(sel)) {
@@ -851,9 +923,45 @@ void knn_L2sqr(const float* x, const float* y, size_t d, size_t nx, size_t ny,
     return;
   }
 
-  Run_search_L2sqr r;
-  dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricL2, sel, r, x, y, d, nx,
-                             ny, y_norm2);
+  // Same single-threaded-BLAS workaround as knn_inner_product, with the
+  // y_norms precomputed once instead of once per slice.
+  const int max_threads = omp_get_max_threads();
+  if (!sel && ny > 0 && nx >= (size_t)distance_compute_blas_threshold &&
+      max_threads > 1) {
+    std::unique_ptr<float[]> computed_norms;
+    if (!y_norm2) {
+      computed_norms.reset(new float[ny]);
+      fvec_norms_L2sqr(computed_norms.get(), y, d, ny);
+      y_norm2 = computed_norms.get();
+    }
+    std::exception_ptr error;
+    std::mutex error_mutex;
+#pragma omp parallel for schedule(static) num_threads(max_threads)
+    for (int64_t slice = 0; slice < max_threads; ++slice) {
+      const int64_t lo = nx * slice / max_threads;
+      const int64_t hi = nx * (slice + 1) / max_threads;
+      if (hi > lo) {
+        try {
+          Run_search_L2sqr_blas r;
+          dispatch_knn_ResultHandler(hi - lo, vals + lo * k, ids + lo * k, k,
+                                     kMetricL2, nullptr, r, x + lo * d, y, d,
+                                     hi - lo, ny, y_norm2);
+        } catch (...) {
+          std::lock_guard<std::mutex> guard(error_mutex);
+          if (error == nullptr) {
+            error = std::current_exception();
+          }
+        }
+      }
+    }
+    if (error != nullptr) {
+      std::rethrow_exception(error);
+    }
+  } else {
+    Run_search_L2sqr r;
+    dispatch_knn_ResultHandler(nx, vals, ids, k, kMetricL2, sel, r, x, y, d,
+                               nx, ny, y_norm2);
+  }
 
   if (imin != 0) {
     for (size_t i = 0; i < nx * k; i++) {

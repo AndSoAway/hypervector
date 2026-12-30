@@ -303,4 +303,162 @@ TEST(RaBitQQuantizer, HandlesZeroVectorsAndRejectsInvalidState) {
       hypervec::HypervecException);
 }
 
+TEST(RaBitQQuantizer, PopcntMatchesLutWithinQuantizationBound) {
+  for (hypervec::idx_t dimension :
+       {1,  2,  3,  4,   5,   7,   8,   9,   15,  16,  17,  31,  32,  33,
+        63, 64, 65, 127, 128, 129, 300}) {
+    hypervec::RaBitQQuantizer quantizer(dimension, 2026, 3);
+    const std::vector<float> vectors = MakeVectors(17, dimension);
+    std::vector<uint8_t> codes(17 * quantizer.CodeSize());
+    quantizer.Encode(17, vectors.data(), codes.data());
+    for (hypervec::idx_t query = 0; query < 5; ++query) {
+      const float* input = vectors.data() + query * dimension;
+      std::vector<float> rotated(quantizer.RotatedDimension());
+      quantizer.Transform(input, rotated.data());
+      const float norm = SquaredNorm(input, dimension);
+      hypervec::RaBitQQuantizer::DistanceLut lut;
+      quantizer.PrepareDistanceLut(rotated.data(), &lut);
+      hypervec::RaBitQQuantizer::SimdQueryContext ctx;
+      quantizer.PrepareSimdQuery(rotated.data(), &ctx);
+      for (size_t row = 0; row < 17; ++row) {
+        const uint8_t* code = codes.data() + row * quantizer.CodeSize();
+        const float reference =
+            quantizer.EstimateSquaredDistanceWithLut(norm, code, lut);
+        const float scalar =
+            quantizer.EstimateSquaredDistance(rotated.data(), norm, code);
+        const float popcnt =
+            quantizer.EstimateSquaredDistancePopcnt(norm, code, ctx);
+        EXPECT_TRUE(std::isfinite(popcnt));
+        float scale = 0.0F;
+        std::memcpy(&scale, code + quantizer.BitBytes() + sizeof(float),
+                    sizeof(scale));
+        const double bound =
+            static_cast<double>(scale) *
+                static_cast<double>(quantizer.RotatedDimension()) *
+                static_cast<double>(ctx.sq_delta) +
+            1e-3 * (1.0 + static_cast<double>(norm));
+        EXPECT_NEAR(popcnt, reference, bound)
+            << "dimension=" << dimension << " row=" << row;
+        EXPECT_NEAR(popcnt, scalar, bound)
+            << "dimension=" << dimension << " row=" << row;
+      }
+    }
+  }
+}
+
+TEST(RaBitQQuantizer, PopcntValidatesQueryContextAndCodeFactors) {
+  hypervec::RaBitQQuantizer quantizer(16, 2026, 3);
+  const std::vector<float> vectors = MakeVectors(1, 16);
+  std::vector<uint8_t> code(quantizer.CodeSize());
+  quantizer.Encode(1, vectors.data(), code.data());
+  std::vector<float> rotated(quantizer.RotatedDimension());
+  quantizer.Transform(vectors.data(), rotated.data());
+  const float norm = SquaredNorm(vectors.data(), 16);
+  hypervec::RaBitQQuantizer::SimdQueryContext ctx;
+  quantizer.PrepareSimdQuery(rotated.data(), &ctx);
+
+  EXPECT_THROW(quantizer.PrepareSimdQuery(nullptr, &ctx),
+               hypervec::HypervecException);
+  EXPECT_THROW(quantizer.PrepareSimdQuery(rotated.data(), nullptr),
+               hypervec::HypervecException);
+  for (float invalid : {std::numeric_limits<float>::infinity(),
+                        std::numeric_limits<float>::quiet_NaN()}) {
+    auto bad_query = rotated;
+    bad_query[0] = invalid;
+    EXPECT_THROW(quantizer.PrepareSimdQuery(bad_query.data(), &ctx),
+                 hypervec::HypervecException);
+    bad_query = rotated;
+    bad_query.back() = -invalid;
+    EXPECT_THROW(quantizer.PrepareSimdQuery(bad_query.data(), &ctx),
+                 hypervec::HypervecException);
+  }
+
+  EXPECT_THROW(quantizer.EstimateSquaredDistancePopcnt(norm, nullptr, ctx),
+               hypervec::HypervecException);
+  for (float invalid : {-1.0F, std::numeric_limits<float>::infinity(),
+                        std::numeric_limits<float>::quiet_NaN()}) {
+    EXPECT_THROW(
+        quantizer.EstimateSquaredDistancePopcnt(invalid, code.data(), ctx),
+        hypervec::HypervecException);
+    for (size_t offset : {size_t{0}, sizeof(float)}) {
+      auto invalid_code = code;
+      std::memcpy(invalid_code.data() + quantizer.BitBytes() + offset,
+                  &invalid, sizeof(invalid));
+      EXPECT_THROW(quantizer.EstimateSquaredDistancePopcnt(
+                       norm, invalid_code.data(), ctx),
+                   hypervec::HypervecException);
+    }
+  }
+
+  auto bad_context = ctx;
+  bad_context.sq_planes.pop_back();
+  EXPECT_THROW(
+      quantizer.EstimateSquaredDistancePopcnt(norm, code.data(), bad_context),
+      hypervec::HypervecException);
+  bad_context = ctx;
+  bad_context.sq_planes.push_back(0);
+  EXPECT_THROW(
+      quantizer.EstimateSquaredDistancePopcnt(norm, code.data(), bad_context),
+      hypervec::HypervecException);
+  bad_context = ctx;
+  bad_context.sq_delta = -1.0F;
+  EXPECT_THROW(
+      quantizer.EstimateSquaredDistancePopcnt(norm, code.data(), bad_context),
+      hypervec::HypervecException);
+  bad_context = ctx;
+  bad_context.sq_sum = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_THROW(
+      quantizer.EstimateSquaredDistancePopcnt(norm, code.data(), bad_context),
+      hypervec::HypervecException);
+}
+
+TEST(RaBitQQuantizer, PopcntMasksPaddingBitsBeyondRotatedDimension) {
+  for (hypervec::idx_t dimension : {1, 2, 4}) {
+    hypervec::RaBitQQuantizer quantizer(dimension, 2026, 3);
+    const std::vector<float> vectors = MakeVectors(1, dimension);
+    std::vector<uint8_t> clean(quantizer.CodeSize());
+    quantizer.Encode(1, vectors.data(), clean.data());
+    std::vector<float> rotated(quantizer.RotatedDimension());
+    quantizer.Transform(vectors.data(), rotated.data());
+    const float norm = SquaredNorm(vectors.data(), dimension);
+    hypervec::RaBitQQuantizer::SimdQueryContext ctx;
+    quantizer.PrepareSimdQuery(rotated.data(), &ctx);
+    const float expected =
+        quantizer.EstimateSquaredDistancePopcnt(norm, clean.data(), ctx);
+
+    std::vector<uint8_t> padded = clean;
+    const size_t valid = quantizer.RotatedDimension();
+    padded[quantizer.BitBytes() - 1] |=
+        static_cast<uint8_t>(0xFFU << valid);
+    const float polluted =
+        quantizer.EstimateSquaredDistancePopcnt(norm, padded.data(), ctx);
+    EXPECT_FLOAT_EQ(polluted, expected) << "dimension=" << dimension;
+  }
+}
+
+TEST(RaBitQQuantizer, PopcntKernelsMaskTailBitsConsistently) {
+  const uint8_t code = 0xFF;
+  const uint64_t planes[4] = {0xFULL, 0xFULL, 0xFULL, 0xFULL};
+  const auto* plane_bytes = reinterpret_cast<const uint8_t*>(planes);
+  const auto scalar =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::NONE>(
+          &code, plane_bytes, 1, 4);
+  EXPECT_EQ(scalar.ones, 4U);
+  EXPECT_EQ(scalar.cross, 60U);
+#if defined(COMPILE_SIMD_AVX2) && defined(__x86_64__)
+  const auto avx2 =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::AVX2>(
+          &code, plane_bytes, 1, 4);
+  EXPECT_EQ(avx2.ones, scalar.ones);
+  EXPECT_EQ(avx2.cross, scalar.cross);
+#endif
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  const auto neon =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::ARM_NEON>(
+          &code, plane_bytes, 1, 4);
+  EXPECT_EQ(neon.ones, scalar.ones);
+  EXPECT_EQ(neon.cross, scalar.cross);
+#endif
+}
+
 }  // namespace

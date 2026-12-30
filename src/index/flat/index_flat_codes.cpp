@@ -30,6 +30,7 @@ void IndexFlatCodes::Add(idx_t n, const float* x) {
   codes.resize((n_total + n) * code_size);
   SaEncode(n, x, codes.data() + (n_total * code_size));
   n_total += n;
+  OnDataMutated();
 }
 
 void IndexFlatCodes::AddSaCodes(idx_t n, const uint8_t* codes_in,
@@ -37,11 +38,13 @@ void IndexFlatCodes::AddSaCodes(idx_t n, const uint8_t* codes_in,
   codes.resize((n_total + n) * code_size);
   memcpy(codes.data() + (n_total * code_size), codes_in, n * code_size);
   n_total += n;
+  OnDataMutated();
 }
 
 void IndexFlatCodes::Reset() {
   codes.clear();
   n_total = 0;
+  OnDataMutated();
 }
 
 size_t IndexFlatCodes::SaCodeSize() const {
@@ -64,6 +67,7 @@ size_t IndexFlatCodes::RemoveIds(const IDSelector& sel) {
   if (nremove > 0) {
     n_total = j;
     codes.resize(n_total * code_size);
+    OnDataMutated();
   }
   return nremove;
 }
@@ -97,6 +101,7 @@ void IndexFlatCodes::MergeFrom(Index& otherIndex, idx_t add_id) {
          other->n_total * code_size);
   n_total += other->n_total;
   other->Reset();
+  OnDataMutated();
 }
 
 CodePacker* IndexFlatCodes::GetCodePacker() const {
@@ -111,6 +116,7 @@ void IndexFlatCodes::PermuteEntries(const idx_t* perm) {
            code_size);
   }
   std::swap(codes, new_codes);
+  OnDataMutated();
 }
 
 namespace {
@@ -183,10 +189,16 @@ struct Run_search_with_decompress {
     size_t n_total = index.n_total;
     using SingleResultHandler =
       typename BlockResultHandler::SingleResultHandler;
-    using DC = GenericFlatCodesDistanceComputer<VectorDistance>;
 #pragma omp parallel  // if (res.nq > 100)
     {
-      std::unique_ptr<DC> dc(new DC(&index, vd));
+      // Codec-specialized distance computer via the virtual factory:
+      // IndexFlat resolves to the no-decode SIMD scanner (FlatL2Dis /
+      // FlatIPDis) instead of a per-vector SaDecode copy, while codecs
+      // without an override keep the generic path. The factory dispatches
+      // on the codec's own metric, matching the VectorDistance the caller
+      // dispatched on.
+      std::unique_ptr<FlatCodesDistanceComputer> dc(
+          index_ptr->GetFlatCodesDistanceComputer());
       SingleResultHandler resi(res);
 #pragma omp for
       for (int64_t q = 0; q < res.nq; q++) {

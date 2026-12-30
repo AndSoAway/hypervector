@@ -80,6 +80,10 @@ struct IndexFlatCodes : Index {
 
   // PermuteEntries. perm of size n_total maps new to old positions
   void PermuteEntries(const idx_t* perm);
+
+ protected:
+  /** Invalidate derived caches after the stored codes change. */
+  virtual void OnDataMutated() {}
 };
 
 }  // namespace hypervec

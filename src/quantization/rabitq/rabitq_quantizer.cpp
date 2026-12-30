@@ -392,10 +392,18 @@ void RaBitQQuantizer::PrepareSimdQuery(const float* rotated_query,
 
   float v_min = rotated_query[0], v_max = rotated_query[0];
   for (size_t i = 0; i < rotated_dimension_; ++i) {
+    HYPERVEC_THROW_IF_NOT_FMT(
+        std::isfinite(rotated_query[i]),
+        "RaBitQQuantizer::PrepareSimdQuery: non-finite query value at "
+        "offset %zu",
+        i);
     v_min = (rotated_query[i] < v_min) ? rotated_query[i] : v_min;
     v_max = (rotated_query[i] > v_max) ? rotated_query[i] : v_max;
   }
   const float delta = (v_max - v_min) / 15.0F;
+  HYPERVEC_THROW_IF_NOT_MSG(
+      std::isfinite(v_min) && std::isfinite(v_max) && std::isfinite(delta),
+      "RaBitQQuantizer::PrepareSimdQuery: query range is not finite");
   const float inv_delta = (delta > 1e-12F) ? 1.0F / delta : 0.0F;
   ctx->sq_v_min = v_min;
   ctx->sq_delta = delta;
@@ -436,8 +444,24 @@ float RaBitQQuantizer::EstimateSquaredDistancePopcnt(
   HYPERVEC_THROW_IF_NOT_MSG(
       code != nullptr,
       "RaBitQQuantizer::EstimateSquaredDistancePopcnt: null code");
+  HYPERVEC_THROW_IF_NOT_MSG(
+      std::isfinite(query_norm_squared) && query_norm_squared >= 0.0F,
+      "RaBitQQuantizer::EstimateSquaredDistancePopcnt: invalid query norm");
+  const size_t expected_words = (bit_bytes_ + 7) / 8;
+  HYPERVEC_THROW_IF_NOT_MSG(
+      ctx.sq_planes.size() == 4 * expected_words &&
+          std::isfinite(ctx.sq_v_min) && std::isfinite(ctx.sq_delta) &&
+          ctx.sq_delta >= 0.0F && std::isfinite(ctx.sq_sum) &&
+          ctx.sq_sum >= 0.0F,
+      "RaBitQQuantizer::EstimateSquaredDistancePopcnt: invalid query "
+      "context");
   const float vector_norm_squared = ReadFactor(code, 0);
   const float scale = ReadFactor(code, sizeof(float));
+  HYPERVEC_THROW_IF_NOT_MSG(
+      std::isfinite(vector_norm_squared) && vector_norm_squared >= 0.0F &&
+          std::isfinite(scale) && scale >= 0.0F,
+      "RaBitQQuantizer::EstimateSquaredDistancePopcnt: invalid code "
+      "factors");
 
   // ==== POPCOUNT 内核：4-bit SQ + AND + POPCNT（rabitq_kernels 分派）====
   // signed_sum = v_min*(2*ones - d) + delta*cross_sum，
@@ -445,18 +469,25 @@ float RaBitQQuantizer::EstimateSquaredDistancePopcnt(
   const rabitq_kernels::PopcntStatsFn fn =
       ctx.popcnt_fn != nullptr ? ctx.popcnt_fn
                                : rabitq_kernels::ResolvePopcntStats();
-  const rabitq_kernels::PopcntStats stats = fn(
-      code, reinterpret_cast<const uint8_t*>(ctx.sq_planes.data()), bit_bytes_);
+  const rabitq_kernels::PopcntStats stats =
+      fn(code, reinterpret_cast<const uint8_t*>(ctx.sq_planes.data()),
+         bit_bytes_, rotated_dimension_);
 
-  const float cross_sum = 2.0F * static_cast<float>(stats.cross) - ctx.sq_sum;
-  const float signed_sum =
-      ctx.sq_v_min * (2.0F * static_cast<float>(stats.ones) -
-                      static_cast<float>(rotated_dimension_)) +
-      ctx.sq_delta * cross_sum;
-
-  const float estimated =
-      query_norm_squared + vector_norm_squared - 2.0F * scale * signed_sum;
-  return std::max(0.0F, estimated);
+  const double cross_sum =
+      2.0 * static_cast<double>(stats.cross) - static_cast<double>(ctx.sq_sum);
+  const double signed_sum =
+      static_cast<double>(ctx.sq_v_min) *
+          (2.0 * static_cast<double>(stats.ones) -
+           static_cast<double>(rotated_dimension_)) +
+      static_cast<double>(ctx.sq_delta) * cross_sum;
+  const double estimated =
+      static_cast<double>(query_norm_squared) + vector_norm_squared -
+      2.0 * static_cast<double>(scale) * signed_sum;
+  HYPERVEC_THROW_IF_NOT_MSG(
+      std::isfinite(estimated),
+      "RaBitQQuantizer::EstimateSquaredDistancePopcnt: estimate is not "
+      "finite");
+  return static_cast<float>(std::max(0.0, estimated));
 }
 
 }  // namespace hypervec

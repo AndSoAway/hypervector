@@ -45,6 +45,7 @@ set(HYPERVEC_TEST_SRC
   test_mmap.cpp
   test_factory_tools.cpp
   test_distances_simd.cpp
+  test_distances_knn.cpp
   test_omp_threads.cpp
   test_partitioning.cpp
   test_simd_levels.cpp

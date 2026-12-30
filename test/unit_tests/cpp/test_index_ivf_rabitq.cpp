@@ -163,18 +163,44 @@ TEST(IndexIVFRaBitQ, ExactRowsRemainNearestWithAllListsProbed) {
   hypervec::IVFSearchParameters parameters;
   parameters.nprobe = index.nlist;
   for (hypervec::idx_t expected = 0; expected < count; ++expected) {
+    const float* query = vectors.data() + expected * dimension;
     float distance = -1.0F;
     hypervec::idx_t label = -1;
-    index.Search(1, vectors.data() + expected * dimension, 1, &distance, &label,
-                 &parameters);
+    index.Search(1, query, 1, &distance, &label, &parameters);
     EXPECT_EQ(label, expected);
-    // The scanner now estimates via the 4-bit SQ popcount path (faiss RaBitQ
-    // qb=4 parity), so the self-distance carries quantization noise of the
-    // SQ-quantized rotated query instead of being mathematically exact.
-    // Fixed-seed observations for these ||x||^2 = 25 vectors stay below 1.6
-    // (3% of the 50.0 squared-distance gap between distinct rows); 2.0 keeps
-    // a margin while still proving the exact row ranks first.
-    EXPECT_NEAR(distance, 0.0F, 2.0F);
+
+    float centroid_distance = 0.0F;
+    hypervec::idx_t centroid_id = -1;
+    index.FindNearestCentroids(1, query, 1, &centroid_distance, &centroid_id);
+    ASSERT_GE(centroid_id, 0);
+    const float* centroid =
+        index.centroids.data() + static_cast<size_t>(centroid_id) * dimension;
+    std::vector<float> residual(static_cast<size_t>(dimension));
+    double norm = 0.0;
+    for (hypervec::idx_t i = 0; i < dimension; ++i) {
+      residual[static_cast<size_t>(i)] = query[i] - centroid[i];
+      norm += static_cast<double>(residual[static_cast<size_t>(i)]) *
+              residual[static_cast<size_t>(i)];
+    }
+    std::vector<uint8_t> self_code(index.rabitq->CodeSize());
+    index.EncodeVectors(1, query, self_code.data());
+    std::vector<float> rotated(index.rabitq->RotatedDimension());
+    index.rabitq->Transform(residual.data(), rotated.data());
+    hypervec::RaBitQQuantizer::SimdQueryContext ctx;
+    index.rabitq->PrepareSimdQuery(rotated.data(), &ctx);
+    const float direct = index.rabitq->EstimateSquaredDistancePopcnt(
+        static_cast<float>(norm), self_code.data(), ctx);
+    EXPECT_NEAR(distance, direct, 1e-4F * (1.0F + std::abs(direct)));
+    float scale = 0.0F;
+    std::memcpy(&scale,
+                self_code.data() + index.rabitq->BitBytes() + sizeof(float),
+                sizeof(scale));
+    const double quantization_bound =
+        static_cast<double>(scale) *
+            static_cast<double>(index.rabitq->RotatedDimension()) *
+            static_cast<double>(ctx.sq_delta) +
+        1e-3 * (1.0 + norm);
+    EXPECT_LE(distance, quantization_bound);
   }
 }
 

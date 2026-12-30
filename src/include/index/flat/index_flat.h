@@ -97,6 +97,9 @@ struct IndexFlatL2 : IndexFlat {
 
   uint32_t fourcc() const override;
   void write_body(IOWriter* f) const override;
+
+ protected:
+  void OnDataMutated() override { cached_l2norms.clear(); }
 };
 
 /// optimized version for 1D "vectors".

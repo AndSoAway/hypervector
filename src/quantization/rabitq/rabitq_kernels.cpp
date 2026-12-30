@@ -32,17 +32,29 @@ namespace hypervec {
 namespace rabitq_kernels {
 namespace {
 
+inline uint64_t LowBitsMask(size_t bits) {
+  if (bits == 0) {
+    return 0;
+  }
+  if (bits >= 64) {
+    return ~uint64_t{0};
+  }
+  return (uint64_t{1} << bits) - 1;
+}
+
 // Word-parallel scan shared by the NONE and AVX2 specializations. In a TU
 // compiled with -mavx2 every __builtin_popcountll below is one POPCNT
 // instruction; without it GCC/Clang emit an inlined SWAR fold (~15 ALU ops).
 // The tail word of the bit section may extend past bit_bytes into the factor
 // area, so on the last (partial) word the code bytes are copied into a zero
-// register and the padding-zero sq planes mask the excess bits.
+// register and the padding-zero sq planes mask the excess bits. Bits beyond
+// bit_count inside the final byte/word are masked from both counts.
 inline PopcntStats PopcntStatsWords(const uint8_t* code,
                                     const uint8_t* sq_planes,
-                                    size_t bit_bytes) {
+                                    size_t bit_bytes, size_t bit_count) {
   const size_t full_words = bit_bytes / 8;
   const size_t words = (bit_bytes + 7) / 8;
+  const size_t valid_bits = std::min(bit_count, bit_bytes * 8);
   const uint64_t* cw = reinterpret_cast<const uint64_t*>(code);
   const uint64_t* p0 = reinterpret_cast<const uint64_t*>(sq_planes);
   const uint64_t* p1 = p0 + words;
@@ -51,8 +63,21 @@ inline PopcntStats PopcntStatsWords(const uint8_t* code,
 
   uint64_t ones = 0;
   uint64_t m0 = 0, m1 = 0, m2 = 0, m3 = 0;
-  for (size_t w = 0; w < full_words; ++w) {
+  const size_t full_valid_words = std::min(full_words, valid_bits / 64);
+  size_t w = 0;
+  for (; w < full_valid_words; ++w) {
     const uint64_t x = cw[w];
+    ones += static_cast<uint64_t>(__builtin_popcountll(x));
+    m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[w]));
+    m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[w]));
+    m2 += static_cast<uint64_t>(__builtin_popcountll(x & p2[w]));
+    m3 += static_cast<uint64_t>(__builtin_popcountll(x & p3[w]));
+  }
+  for (; w < full_words; ++w) {
+    const size_t bit_start = w * 64;
+    const uint64_t mask =
+        LowBitsMask(valid_bits > bit_start ? valid_bits - bit_start : 0);
+    const uint64_t x = cw[w] & mask;
     ones += static_cast<uint64_t>(__builtin_popcountll(x));
     m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[w]));
     m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[w]));
@@ -62,12 +87,13 @@ inline PopcntStats PopcntStatsWords(const uint8_t* code,
   if (full_words < words) {
     uint64_t x = 0;
     std::memcpy(&x, code + full_words * 8, bit_bytes - full_words * 8);
-    const size_t w = full_words;
+    const size_t bit_start = full_words * 64;
+    x &= LowBitsMask(valid_bits > bit_start ? valid_bits - bit_start : 0);
     ones += static_cast<uint64_t>(__builtin_popcountll(x));
-    m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[w]));
-    m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[w]));
-    m2 += static_cast<uint64_t>(__builtin_popcountll(x & p2[w]));
-    m3 += static_cast<uint64_t>(__builtin_popcountll(x & p3[w]));
+    m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[full_words]));
+    m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[full_words]));
+    m2 += static_cast<uint64_t>(__builtin_popcountll(x & p2[full_words]));
+    m3 += static_cast<uint64_t>(__builtin_popcountll(x & p3[full_words]));
   }
   // Bit-plane weights are additive, not bitwise-OR: m_k can exceed 2^k, so
   // overlapping bit ranges must carry (OR would silently drop matches).
@@ -98,15 +124,17 @@ PopcntStatsFn SelectPopcntStats() {
 template <>
 PopcntStats PopcntStatsImpl<THE_SIMD_LEVEL>(const uint8_t* code,
                                             const uint8_t* sq_planes,
-                                            size_t bit_bytes) {
-  return PopcntStatsWords(code, sq_planes, bit_bytes);
+                                            size_t bit_bytes,
+                                            size_t bit_count) {
+  return PopcntStatsWords(code, sq_planes, bit_bytes, bit_count);
 }
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 template <>
 PopcntStats PopcntStatsImpl<SIMDLevel::ARM_NEON>(const uint8_t* code,
                                                  const uint8_t* sq_planes,
-                                                 size_t bit_bytes) {
+                                                 size_t bit_bytes,
+                                                 size_t bit_count) {
   // Interleaved single pass: load each 16B code block once, then AND+count
   // all four bit-planes plus the unmasked ones count in the same batch. The
   // per-plane u16 accumulators carry the u8->u16 pairwise reduction inside
@@ -115,6 +143,7 @@ PopcntStats PopcntStatsImpl<SIMDLevel::ARM_NEON>(const uint8_t* code,
   // cannot. Per-lane u16 bound: 16 popcounts per block times at most 4095
   // blocks before saturation, far beyond any realistic dimension.
   const size_t plane_bytes = ((bit_bytes + 7) / 8) * 8;
+  const size_t valid_bits = std::min(bit_count, bit_bytes * 8);
   const uint8_t* p0 = sq_planes;
   const uint8_t* p1 = sq_planes +     plane_bytes;
   const uint8_t* p2 = sq_planes + 2 * plane_bytes;
@@ -127,8 +156,9 @@ PopcntStats PopcntStatsImpl<SIMDLevel::ARM_NEON>(const uint8_t* code,
   uint16x8_t ao = vdupq_n_u16(0);
 
   size_t i = 0;
-  // Full 16-byte blocks stay below bit_bytes, so every byte is valid.
-  for (; i + 16 <= bit_bytes; i += 16) {
+  // Full 16-byte blocks stay below bit_bytes and within valid_bits, so
+  // every byte is valid.
+  for (; i + 16 <= bit_bytes && (i + 16) * 8 <= valid_bits; i += 16) {
     const uint8x16_t x = vld1q_u8(code + i);
     ao = vaddq_u16(ao, vpaddlq_u8(vcntq_u8(x)));
     a0 = vaddq_u16(a0, vpaddlq_u8(vcntq_u8(vandq_u8(x, vld1q_u8(p0 + i)))));
@@ -145,11 +175,14 @@ PopcntStats PopcntStatsImpl<SIMDLevel::ARM_NEON>(const uint8_t* code,
 
   // Word tail: copies exactly the valid bytes, zero-extending both words,
   // so the cross sum and the ones count never leave the payload bits. The
-  // padding-zero tail words of the sq planes mask any code-side overread.
+  // padding-zero tail words of the sq planes mask any code-side overread;
+  // bits beyond valid_bits in the final word are masked as well.
   for (; i < plane_bytes; i += 8) {
     const size_t valid = std::min(size_t{8}, bit_bytes - i);
     uint64_t x = 0, b = 0;
     std::memcpy(&x, code + i, valid);
+    const size_t bit_start = i * 8;
+    x &= LowBitsMask(valid_bits > bit_start ? valid_bits - bit_start : 0);
     ones += static_cast<uint64_t>(__builtin_popcountll(x));
     for (size_t k = 0; k < 4; ++k) {
       const uint8_t* pk = sq_planes + k * plane_bytes;

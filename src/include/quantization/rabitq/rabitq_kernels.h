@@ -20,7 +20,8 @@ namespace rabitq_kernels {
  * 4-bit scalar-quantized query planes.
  *
  * cross = Σ_k 2^k * popcount(sq_planes[k] AND code)
- * ones  = popcount(code) restricted to the bit_bytes valid payload bits.
+ * ones  = popcount(code) restricted to the bit_count valid payload bits.
+ * Bits beyond bit_count inside the last byte/word are masked out.
  */
 struct PopcntStats {
   uint64_t cross;
@@ -29,7 +30,7 @@ struct PopcntStats {
 
 using PopcntStatsFn = PopcntStats (*)(const uint8_t* code,
                                       const uint8_t* sq_planes,
-                                      size_t bit_bytes);
+                                      size_t bit_bytes, size_t bit_count);
 
 /** Per-SIMD-level implementation. The NONE specialization is defined by the
  * baseline TU, AVX2 by the -mavx2 kernels TU (dd builds), ARM_NEON by the
@@ -37,22 +38,25 @@ using PopcntStatsFn = PopcntStats (*)(const uint8_t* code,
  * instantiated: only declared specializations are linked. */
 template <SIMDLevel SL>
 PopcntStats PopcntStatsImpl(const uint8_t* code, const uint8_t* sq_planes,
-                            size_t bit_bytes);
+                            size_t bit_bytes, size_t bit_count);
 
 template <>
 PopcntStats PopcntStatsImpl<SIMDLevel::NONE>(const uint8_t* code,
                                              const uint8_t* sq_planes,
-                                             size_t bit_bytes);
+                                             size_t bit_bytes,
+                                             size_t bit_count);
 
 template <>
 PopcntStats PopcntStatsImpl<SIMDLevel::AVX2>(const uint8_t* code,
                                              const uint8_t* sq_planes,
-                                             size_t bit_bytes);
+                                             size_t bit_bytes,
+                                             size_t bit_count);
 
 template <>
 PopcntStats PopcntStatsImpl<SIMDLevel::ARM_NEON>(const uint8_t* code,
                                                  const uint8_t* sq_planes,
-                                                 size_t bit_bytes);
+                                                 size_t bit_bytes,
+                                                 size_t bit_count);
 
 /** Resolve the fastest PopcntStats scanner supported by this build and CPU.
  * Thread-safe; resolve once at scanner setup time and reuse the pointer in

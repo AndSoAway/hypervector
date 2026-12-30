@@ -201,6 +201,23 @@ void InMemoryCodeStore::Append(idx_t count, const uint8_t* codes) {
   std::memcpy(bytes_.data() + old_size, codes, additional_bytes);
 }
 
+void InMemoryCodeStore::Adopt(std::vector<uint8_t> bytes) {
+  HYPERVEC_THROW_IF_NOT_MSG(
+      code_size_ > 0 && bytes.size() % code_size_ == 0,
+      "InMemoryCodeStore::Adopt: byte size is not a multiple of code size");
+  bytes_ = std::move(bytes);
+}
+
+void InMemoryCodeStore::Truncate(idx_t new_size) {
+  HYPERVEC_THROW_IF_NOT_MSG(new_size >= 0,
+                            "InMemoryCodeStore::Truncate: size must be non-negative");
+  HYPERVEC_THROW_IF_NOT_MSG(
+      static_cast<size_t>(new_size) <= Size(),
+      "InMemoryCodeStore::Truncate: size exceeds stored vector count");
+  bytes_.resize(static_cast<size_t>(new_size) * code_size_);
+}
+
+
 void Quantizer::Train(idx_t count, const float* vectors) {
   ValidateCountAndPointer(count, vectors, "Quantizer::Train", "vectors");
   TrainImpl(count, vectors);

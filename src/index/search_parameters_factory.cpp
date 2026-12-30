@@ -12,6 +12,8 @@
 #include <index/ivf/index_ivf.h>
 #include <index/lsh/index_lsh.h>
 #include <index/nndescent/index_nndescent.h>
+#include <index/nsg/index_nsg.h>
+#include <index/nsw/index_nsw.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <index/search_parameters_factory.h>
 #include <utils/log/assert.h>
@@ -149,6 +151,31 @@ std::unique_ptr<SearchParameters> MakeHnswParameters(
   return FinishParameters(std::move(parameters), config);
 }
 
+
+std::unique_ptr<SearchParameters> MakeNswParameters(
+    const IndexNSW& index, const SearchConfig& config) {
+  ValidateNames(config, {"ef", "ef_search", "check_relative_distance"});
+  auto parameters = std::make_unique<SearchParametersNSW>();
+  const std::string ef_name = EfParameterName(config);
+  parameters->ef_search =
+      PositiveSize(config, ef_name, index.Options().ef_search);
+  parameters->check_relative_distance = config.GetBoolean(
+      "check_relative_distance", index.Options().check_relative_distance);
+  return FinishParameters(std::move(parameters), config);
+}
+
+std::unique_ptr<SearchParameters> MakeNsgParameters(
+    const IndexNSG& index, const SearchConfig& config) {
+  ValidateNames(config, {"ef", "ef_search", "check_relative_distance"});
+  auto parameters = std::make_unique<SearchParametersNSG>();
+  const std::string ef_name = EfParameterName(config);
+  parameters->ef_search =
+      PositiveSize(config, ef_name, index.Options().ef_search);
+  parameters->check_relative_distance = config.GetBoolean(
+      "check_relative_distance", index.Options().check_relative_distance);
+  return FinishParameters(std::move(parameters), config);
+}
+
 std::unique_ptr<SearchParameters> MakeNnDescentParameters(
     const IndexNNDescent& index, const SearchConfig& config) {
   ValidateNames(config, {"ef", "ef_search", "check_relative_distance"});
@@ -279,6 +306,12 @@ SearchParameterDescriptor DescribeSearchParameters(const Index& index) {
   if (dynamic_cast<const IndexHNSW*>(&target) != nullptr) {
     return {"hnsw", {"bounded_queue", "check_relative_distance", "ef_search"}};
   }
+  if (dynamic_cast<const IndexNSW*>(&target) != nullptr) {
+    return {"nsw", {"check_relative_distance", "ef_search"}};
+  }
+  if (dynamic_cast<const IndexNSG*>(&target) != nullptr) {
+    return {"nsg", {"check_relative_distance", "ef_search"}};
+  }
   if (dynamic_cast<const IndexNNDescent*>(&target) != nullptr) {
     return {"nn_descent", {"check_relative_distance", "ef_search"}};
   }
@@ -299,6 +332,12 @@ std::unique_ptr<SearchParameters> CreateSearchParameters(
   }
   if (const auto* hnsw = dynamic_cast<const IndexHNSW*>(&target)) {
     return MakeHnswParameters(*hnsw, config);
+  }
+  if (const auto* nsw = dynamic_cast<const IndexNSW*>(&target)) {
+    return MakeNswParameters(*nsw, config);
+  }
+  if (const auto* nsg = dynamic_cast<const IndexNSG*>(&target)) {
+    return MakeNsgParameters(*nsg, config);
   }
   if (const auto* nndescent = dynamic_cast<const IndexNNDescent*>(&target)) {
     return MakeNnDescentParameters(*nndescent, config);

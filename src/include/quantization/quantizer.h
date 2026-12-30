@@ -50,7 +50,9 @@ class InMemoryCodeStore {
   EncodedVectorView View() const;
 
   void Append(idx_t count, const uint8_t* codes);
+  void Adopt(std::vector<uint8_t> bytes);
   void Reset() noexcept { bytes_.clear(); }
+  void Truncate(idx_t new_size);
 
  private:
   size_t code_size_;

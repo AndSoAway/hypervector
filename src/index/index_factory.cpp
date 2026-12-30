@@ -16,6 +16,8 @@
 #include <index/ivf/index_ivf_flat.h>
 #include <index/lsh/index_lsh.h>
 #include <index/nndescent/index_nndescent.h>
+#include <index/nsg/index_nsg.h>
+#include <index/nsw/index_nsw.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <quantization/lvq/index_ivflvq.h>
 #include <quantization/lvq/index_lvq.h>
@@ -264,6 +266,55 @@ std::unique_ptr<Index> MakeDiskANN(const IndexConfig& config) {
                                             config.metric_type, options);
 }
 
+
+std::unique_ptr<Index> MakeNSWFlat(const IndexConfig& config) {
+  NSWIndexOptions options;
+  options.max_degree =
+      static_cast<size_t>(PositiveIntParameter(config, "max_degree", 32));
+  options.ef_construction =
+      static_cast<size_t>(PositiveIntParameter(config, "ef_construction", 64));
+  options.ef_search =
+      static_cast<size_t>(PositiveIntParameter(config, "ef_search", 16));
+  options.build_threads =
+      static_cast<size_t>(PositiveIntParameter(config, "build_threads", 1));
+  options.check_relative_distance =
+      config.GetBoolean("check_relative_distance", true);
+  options.fill_to_max_degree = config.GetBoolean("fill_to_max_degree", true);
+  return std::make_unique<IndexNSWFlat>(config.dimension, config.metric_type,
+                                        options, config.metric_arg);
+}
+
+std::unique_ptr<Index> MakeNSGFlat(const IndexConfig& config) {
+  NSGIndexOptions options;
+  options.knn_degree =
+      static_cast<size_t>(PositiveIntParameter(config, "knn_degree", 64));
+  options.nn_descent_iterations = static_cast<size_t>(
+      PositiveIntParameter(config, "nn_descent_iterations", 30));
+  options.build_threads =
+      static_cast<size_t>(PositiveIntParameter(config, "build_threads", 1));
+  options.nn_descent_convergence_threshold =
+      config.GetDouble("nn_descent_convergence_threshold", 0.001);
+  if (config.HasParameter("random_seed")) {
+    const int64_t random_seed = config.GetInteger("random_seed", 0);
+    HYPERVEC_THROW_IF_NOT_MSG(random_seed >= 0,
+                              "index parameter 'random_seed' must be "
+                              "non-negative");
+    options.random_seed = static_cast<uint64_t>(random_seed);
+  }
+  options.max_degree =
+      static_cast<size_t>(PositiveIntParameter(config, "max_degree", 32));
+  options.build_search_width = static_cast<size_t>(
+      PositiveIntParameter(config, "build_search_width", 40));
+  options.candidate_pool_size = static_cast<size_t>(
+      PositiveIntParameter(config, "candidate_pool_size", 200));
+  options.ef_search =
+      static_cast<size_t>(PositiveIntParameter(config, "ef_search", 40));
+  options.check_relative_distance =
+      config.GetBoolean("check_relative_distance", true);
+  return std::make_unique<IndexNSGFlat>(config.dimension, config.metric_type,
+                                        options, config.metric_arg);
+}
+
 std::unique_ptr<Index> MakeNNDescentFlat(const IndexConfig& config) {
   NNDescentIndexOptions options;
   options.max_degree =
@@ -411,6 +462,20 @@ void RegisterBuiltins(IndexRegistry* registry) {
   registry->Register(
       {"hnsw_lvq", {"hnswlvq", "IndexHNSWLVQ"}, HnswParameterNames({"nlocal", "nbits"})},
       MakeHNSWLVQ);
+  registry->Register(
+      {"nsw_flat",
+       {"nsw", "nswflat", "IndexNSWFlat"},
+       {"max_degree", "ef_construction", "ef_search", "build_threads",
+        "check_relative_distance", "fill_to_max_degree"}},
+      MakeNSWFlat);
+  registry->Register(
+      {"nsg_flat",
+       {"nsg", "nsgflat", "IndexNSGFlat"},
+       {"knn_degree", "nn_descent_iterations", "build_threads",
+        "nn_descent_convergence_threshold", "random_seed", "max_degree",
+        "build_search_width", "candidate_pool_size", "ef_search",
+        "check_relative_distance"}},
+      MakeNSGFlat);
   registry->Register(
       {"nn_descent_flat",
        {"nn_descent", "nndescent", "nndescent_flat", "IndexNNDescentFlat"},

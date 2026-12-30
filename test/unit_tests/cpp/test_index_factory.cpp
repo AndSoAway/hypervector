@@ -17,6 +17,8 @@
 #include <index/ivf/index_ivf_flat.h>
 #include <index/lsh/index_lsh.h>
 #include <index/nndescent/index_nndescent.h>
+#include <index/nsg/index_nsg.h>
+#include <index/nsw/index_nsw.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <quantization/lvq/index_ivflvq.h>
 #include <quantization/lvq/index_lvq.h>
@@ -53,6 +55,7 @@ void ExpectBuiltIn(std::string name,
       .SetInteger("candidate_limit", 8)
       .SetInteger("knn_degree", 4)
       .SetInteger("nn_descent_iterations", 3)
+      .SetInteger("knn_degree", 4)
       .SetInteger("build_threads", 2)
       .SetDouble("nn_descent_convergence_threshold", 0.01)
       .SetDouble("graph_prune_alpha", 1.2)
@@ -145,7 +148,8 @@ TEST(IndexRegistry, ListsAllBuiltInIndexesDeterministically) {
   EXPECT_EQ(names, (std::vector<std::string>{
                        "diskann", "flat", "hnsw_flat", "hnsw_lvq", "hnsw_pq",
                        "ivf_flat", "ivf_lvq", "ivf_pq", "ivf_rabitq", "lsh",
-                       "lvq", "nn_descent_flat", "opq_pq", "pq"}));
+                       "lvq", "nn_descent_flat", "nsg_flat", "nsw_flat",
+                       "opq_pq", "pq"}));
 }
 
 TEST(IndexRegistry, CreatesEveryBuiltInIndex) {
@@ -163,6 +167,8 @@ TEST(IndexRegistry, CreatesEveryBuiltInIndex) {
   ExpectBuiltIn<hypervec::IndexHNSWLVQ>("hnsw_lvq");
   ExpectBuiltIn<hypervec::IndexLSH>("lsh", hypervec::kMetricInnerProduct);
   ExpectBuiltIn<hypervec::IndexNNDescentFlat>("nn_descent_flat");
+  ExpectBuiltIn<hypervec::IndexNSGFlat>("nsg_flat");
+  ExpectBuiltIn<hypervec::IndexNSWFlat>("nsw_flat");
 }
 
 TEST(IndexRegistry, AppliesAlgorithmParameters) {

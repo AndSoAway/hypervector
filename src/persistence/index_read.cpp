@@ -51,6 +51,7 @@ std::unique_ptr<Index> ReadNSWFlatBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadNSGFlatBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadLSHBody(const Index&, IOReader*);
 std::unique_ptr<Index> ReadPreTransformBody(const Index&, IOReader*, int);
+std::unique_ptr<Index> ReadOPQBody(const Index&, IOReader*, int);
 
 namespace {
 size_t deserialization_loop_limit_ = 0;
@@ -192,6 +193,12 @@ static Index* ReadIndexImpl(IOReader* f, int io_flags) {
     read_index_header(header, f);
     return (h == fourcc("ILSh") ? ReadLSHBody(header, f) :
             ReadPreTransformBody(header, f, io_flags)).release();
+  }
+
+  if (h == fourcc("IOPQ")) {
+    IndexFlat header;
+    read_index_header(header, f);
+    return ReadOPQBody(header, f, io_flags).release();
   }
 
   if (h == fourcc("IHNf")) {

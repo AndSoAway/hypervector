@@ -1,5 +1,6 @@
 /* Copyright (c) 2024 HyperVec Authors. Licensed under Mulan PSL v2. */
 #include <index/lsh/index_lsh.h>
+#include <index/opq/index_opq.h>
 #include <index/opq/opq_matrix.h>
 #include <index/pretransform/index_pre_transform.h>
 #include <persistence/index_io.h>
@@ -128,6 +129,24 @@ void IndexPreTransform::write_body(IOWriter* f) const {
   write_transform(*transform, f);
   WriteIndex(index.get(), f);
 }
+
+uint32_t IndexOPQ::fourcc() const { return hypervec::fourcc("IOPQ"); }
+
+void IndexOPQ::write_body(IOWriter* f) const {
+  ValidateComponents();
+  IndexPreTransform::write_body(f);
+  WRITE1(options_.nlist);
+  WRITE1(options_.m_pq);
+  WRITE1(options_.nbits);
+  WRITE1(options_.opq_iterations);
+  WRITE1(options_.opq_training_rows);
+  WRITE1(options_.pq_parameters.niter);
+  WRITE1(options_.pq_parameters.seed);
+  WRITE1(options_.pq_parameters.nredo);
+  WRITE1(options_.pq_parameters.max_points_per_centroid);
+  const uint8_t verbose = options_.pq_parameters.verbose ? 1 : 0;
+  WRITE1(verbose);
+}
 namespace {
 template<class T> void ReadExactVector(std::vector<T>& values, size_t expected, IOReader* f) {
   size_t count;
@@ -206,6 +225,7 @@ std::unique_ptr<Index> ReadLSHBody(const Index& header, IOReader* f) {
   lsh->RestoreState(std::move(store), std::move(planes));
   return lsh;
 }
+
 std::unique_ptr<Index> ReadPreTransformBody(const Index& header, IOReader* f, int io_flags) {
   static thread_local size_t depth = 0;
   const size_t configured_limit = get_deserialization_loop_limit();
@@ -219,5 +239,57 @@ std::unique_ptr<Index> ReadPreTransformBody(const Index& header, IOReader* f, in
       header.metric_type == inner->metric_type && header.metric_arg == inner->metric_arg,
       "OPQ deserialize: inconsistent wrapper metadata");
   return std::make_unique<IndexPreTransform>(std::move(transform), std::move(inner));
+}
+
+std::unique_ptr<Index> ReadOPQBody(const Index& header, IOReader* f,
+                                   int io_flags) {
+  std::unique_ptr<Index> raw_wrapper =
+      ReadPreTransformBody(header, f, io_flags);
+  auto* wrapper = dynamic_cast<IndexPreTransform*>(raw_wrapper.get());
+  HYPERVEC_THROW_IF_NOT_MSG(
+      wrapper != nullptr,
+      "opq deserialize: expected an IndexPreTransform wrapper");
+  OPQIndexOptions options;
+  READ1(options.nlist);
+  READ1(options.m_pq);
+  READ1(options.nbits);
+  READ1(options.opq_iterations);
+  READ1(options.opq_training_rows);
+  READ1(options.pq_parameters.niter);
+  READ1(options.pq_parameters.seed);
+  READ1(options.pq_parameters.nredo);
+  READ1(options.pq_parameters.max_points_per_centroid);
+  uint8_t verbose = 0;
+  READ1(verbose);
+  HYPERVEC_THROW_IF_NOT_MSG(verbose <= 1,
+                            "opq deserialize: invalid verbose flag");
+  options.pq_parameters.verbose = verbose != 0;
+
+  auto* rotation = dynamic_cast<OPQMatrix*>(wrapper->transform.get());
+  auto* ivf = dynamic_cast<IndexIVFPQ*>(wrapper->index.get());
+  HYPERVEC_THROW_IF_NOT_MSG(
+      rotation != nullptr && ivf != nullptr,
+      "opq deserialize: expected OPQMatrix and IndexIVFPQ components");
+  HYPERVEC_THROW_IF_NOT_MSG(
+      rotation->parameters.iterations == options.opq_iterations &&
+          rotation->parameters.pq_parameters.niter ==
+              options.pq_parameters.niter &&
+          rotation->parameters.pq_parameters.seed ==
+              options.pq_parameters.seed &&
+          rotation->parameters.pq_parameters.nredo ==
+              options.pq_parameters.nredo &&
+          rotation->parameters.pq_parameters.verbose ==
+              options.pq_parameters.verbose,
+      "opq deserialize: persisted OPQ options do not match the rotation");
+  rotation->parameters.max_training_rows = options.opq_training_rows;
+  rotation->parameters.pq_parameters.max_points_per_centroid =
+      options.pq_parameters.max_points_per_centroid;
+
+  wrapper->transform.release();
+  wrapper->index.release();
+  std::unique_ptr<OPQMatrix> rotation_owner(rotation);
+  std::unique_ptr<IndexIVFPQ> ivf_owner(ivf);
+  return std::make_unique<IndexOPQ>(std::move(rotation_owner),
+                                    std::move(ivf_owner), options);
 }
 } // namespace hypervec

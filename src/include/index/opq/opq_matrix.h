@@ -8,12 +8,8 @@
 
 #pragma once
 
-#include <index/ivf/index_ivf.h>
-#include <index/pretransform/index_pre_transform.h>
 #include <quantization/pq/pq.h>
 #include <index/opq/vector_transform.h>
-
-#include <memory>
 
 namespace hypervec {
 
@@ -53,21 +49,5 @@ struct OPQMatrix : LinearTransform {
    */
   void Train(idx_t n, const float* x) override;
 };
-
-/** Build a standard serializable OPQ + non-residual IVF-PQ index.
- * Configure the returned OPQMatrix before Train if custom training is needed.
- * No global registrations or new on-disk index types are required.
- */
-std::unique_ptr<IndexPreTransform> MakeRoutedOPQ(idx_t dimension, idx_t m,
-                                               int nbits, idx_t nlist);
-
-/** Optimized search for an OPQ wrapper, including one read by ReadIndexUp.
- * Pass IVFSearchParameters for nprobe and an optional selector. Ordinary
- * Index::Search remains supported, but does not select this isolated kernel.
- * Other OPQ layouts retain their built-in search behavior.
- */
-void SearchOPQ(const Index& index, idx_t n, const float* queries, idx_t k,
-               float* distances, idx_t* labels,
-               const SearchParameters* params = nullptr);
 
 }  // namespace hypervec

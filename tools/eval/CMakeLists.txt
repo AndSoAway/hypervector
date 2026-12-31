@@ -16,6 +16,15 @@ target_include_directories(hypervec_eval_support
          "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(hypervec_eval_support PUBLIC hypervec)
 
+# Hardware-accelerated SHA-256 for artifact fingerprints when OpenSSL is
+# available; the built-in portable implementation is used otherwise.
+find_package(OpenSSL QUIET)
+if(OpenSSL_FOUND)
+  target_compile_definitions(hypervec_eval_support PRIVATE
+    HYPERVEC_EVAL_USE_OPENSSL=1)
+  target_link_libraries(hypervec_eval_support PUBLIC OpenSSL::Crypto)
+endif()
+
 add_executable(hypervec_eval main.cpp)
 target_link_libraries(hypervec_eval PRIVATE hypervec hypervec_eval_support)
 

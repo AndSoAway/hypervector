@@ -128,7 +128,7 @@ complete wrappers for Python/numpy.
 """
 setup(
     name="hypervec",
-    version="1.14.1",
+    version="1.15.0",
     description="A library for efficient similarity Search and clustering of dense vectors",
     long_description=long_description,
     long_description_content_type="text/plain",

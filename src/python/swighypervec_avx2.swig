@@ -11,6 +11,7 @@
 %{
 #include <Python.h>
 #include <index/index.h>
+#include <index/diskann/index_diskann.h>
 #include <index/nndescent/index_nndescent.h>
 #include <index/lsh/index_lsh.h>
 #include <index/opq/index_opq.h>
@@ -28,6 +29,7 @@
 #include <index/refine/index_refine.h>
 #include <persistence/index_io.h>
 #include <persistence/io.h>
+#include <utils/log/logger.h>
 #include <utils/structures/sparse_row.h>
 #include <utils/structures/term_dictionary.h>
 #include <utils/algo/sparse_vector/sparse_inverted_index.h>
@@ -35,6 +37,7 @@
 #include <utils/algo/bm25/text_to_sparse.h>
 #include <utils/algo/bm25/analyzer.h>
 
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -147,14 +150,37 @@ PyObject* index_search_with_params(const hypervec::Index* index, PyObject* obj,
 
   std::vector<float> distances(static_cast<size_t>(n * k));
   std::vector<hypervec::idx_t> labels(static_cast<size_t>(n * k));
+  const auto search_start = std::chrono::steady_clock::now();
   try {
     call_without_python_gil([&] {
       index->Search(n, data, k, distances.data(), labels.data(), params);
     });
+  } catch (const std::exception& error) {
+    const double elapsed_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - search_start)
+            .count();
+    HYPERVEC_LOG_ERROR(
+        "event=index_search status=failure type=%s queries=%lld k=%lld "
+        "code=%s reason=%s elapsed_ms=%.3f",
+        hypervec::IndexTypeName(*index).c_str(), static_cast<long long>(n),
+        static_cast<long long>(k), hypervec::ClassifyErrorCode(error.what()),
+        error.what(), elapsed_ms);
+    PyBuffer_Release(&view);
+    throw;
   } catch (...) {
     PyBuffer_Release(&view);
     throw;
   }
+  const double search_elapsed_ms =
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - search_start)
+          .count();
+  HYPERVEC_LOG_INFO(
+      "event=index_search status=success type=%s queries=%lld k=%lld "
+      "elapsed_ms=%.3f",
+      hypervec::IndexTypeName(*index).c_str(), static_cast<long long>(n),
+      static_cast<long long>(k), search_elapsed_ms);
   PyBuffer_Release(&view);
 
   PyObject* py_distances = PyList_New(n);
@@ -358,10 +384,35 @@ struct IndexHNSWFlat : Index {
   IndexHNSWFlat(int d, int M, MetricType metric = kMetricL2);
 };
 
+struct DiskAnnIndexOptions {
+  DiskAnnIndexOptions();
+  size_t max_degree; size_t build_search_width; size_t candidate_pool_size;
+  float alpha; size_t build_passes; uint64_t random_seed;
+  size_t search_width; bool check_relative_distance;
+  size_t page_size; size_t cache_capacity_pages; std::string node_data_path;
+  size_t build_threads;
+};
+%nodefaultctor IndexDiskANN;
+struct IndexDiskANN : Index {};
+struct IndexDiskANNFlat : IndexDiskANN {
+  IndexDiskANNFlat(idx_t dimension, MetricType metric = kMetricL2,
+                   DiskAnnIndexOptions options = DiskAnnIndexOptions());
+};
+%extend IndexDiskANNFlat {
+  void build(PyObject* x) {
+    const float* data = nullptr;
+    hypervec::idx_t n = 0, d = 0; Py_buffer view;
+    read_float32_matrix(x, $self->d, &data, &n, &d, &view);
+    try { call_without_python_gil([&] { $self->Build(n, data); }); }
+    catch (...) { PyBuffer_Release(&view); throw; }
+    PyBuffer_Release(&view);
+  }
+}
 struct IndexKDTree : Index {
   int leaf_size;
+  int num_trees;
   explicit IndexKDTree(idx_t d, MetricType metric = kMetricL2,
-                       int leaf_size = 16);
+                       int leaf_size = 16, int num_trees = 4);
   void BuildTree();
 };
 
@@ -377,6 +428,7 @@ struct IndexIVF : Index {
 %clearnodefaultctor IndexIVF;
 
 struct IndexIVFFlat : IndexIVF {
+  bool use_batch4;
   IndexIVFFlat(idx_t d, idx_t nlist, MetricType metric = kMetricL2);
 };
 
@@ -389,6 +441,7 @@ struct IndexIVFRaBitQ : IndexIVF {
   IndexIVFRaBitQ(idx_t d, idx_t nlist, uint64_t seed = 1234,
                  int rotation_rounds = 3, MetricType metric = kMetricL2);
   bool by_residual;
+  void PrecomputeSearchTables() const;
 };
 
 struct IndexIVFPQ : IndexIVF {
@@ -750,8 +803,25 @@ IndexOPQ* MakeOPQIndex(idx_t dimension, idx_t m, int nbits, idx_t nlist,
 }
 %}
 
+%inline %{
+const char* hypervec_log_level() {
+  return hypervec::LogLevelName(hypervec::GetLogLevel());
+}
+
+void hypervec_set_log_level(const char* level) {
+  hypervec::LogLevel parsed = hypervec::LogLevel::kWarn;
+  if (!hypervec::ParseLogLevel(level, &parsed)) {
+    throw std::runtime_error(
+        "log level must be off, error, warn, info, or debug");
+  }
+  hypervec::SetLogLevel(parsed);
+}
+%}
+
 %pythoncode %{
 make_opq_index = MakeOPQIndex
 read_index = ReadIndex
 write_index = WriteIndex
+get_log_level = hypervec_log_level
+set_log_level = hypervec_set_log_level
 %}

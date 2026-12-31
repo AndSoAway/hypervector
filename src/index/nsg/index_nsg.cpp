@@ -24,8 +24,10 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -558,30 +560,56 @@ void IndexNSG::Search(idx_t n, const float* x, idx_t k, float* distances,
   // Queries are independent: every OpenMP thread owns its distance computer,
   // visited table and searcher view; result rows are disjoint and the graph
   // stays read-only, so parallelize when the caller enables more threads.
+  std::exception_ptr search_error;
+  std::mutex search_error_mutex;
 #pragma omp parallel
   {
-    std::unique_ptr<DistanceComputer> distance =
-        MakeTraversalDistance(*quantizer_, code_store_.View());
-    VisitedTable& visited = tls_visited_pool.Acquire(graph_.NodeCount());
-#pragma omp for schedule(dynamic)
-    for (idx_t query = 0; query < n; ++query) {
-      distance->SetQuery(x + static_cast<size_t>(query) * d);
-      const std::vector<GraphSearchResult> results =
-          FastBeamSearch(graph_, *distance, visited, entry_point_, ef_search,
-                         check_relative_distance, selector, code_store_.View());
-      const size_t result_count =
-          std::min(results.size(), static_cast<size_t>(k));
-      const size_t output_offset =
-          static_cast<size_t>(query) * static_cast<size_t>(k);
-      for (size_t result = 0; result < result_count; ++result) {
-        distances[output_offset + result] =
-            ExternalDistance(results[result].distance, metric_type);
-        labels[output_offset + result] =
-            label_map_.empty()
-                ? results[result].id
-                : label_map_[static_cast<size_t>(results[result].id)];
+    std::unique_ptr<DistanceComputer> distance;
+    VisitedTable* visited = nullptr;
+    bool ready = true;
+    try {
+      distance = MakeTraversalDistance(*quantizer_, code_store_.View());
+      visited = &tls_visited_pool.Acquire(graph_.NodeCount());
+    } catch (...) {
+      ready = false;
+      std::lock_guard<std::mutex> lock(search_error_mutex);
+      if (!search_error) {
+        search_error = std::current_exception();
       }
     }
+#pragma omp for schedule(dynamic)
+    for (idx_t query = 0; query < n; ++query) {
+      if (!ready) {
+        continue;
+      }
+      try {
+        distance->SetQuery(x + static_cast<size_t>(query) * d);
+        const std::vector<GraphSearchResult> results =
+            FastBeamSearch(graph_, *distance, *visited, entry_point_,
+                           ef_search, check_relative_distance, selector,
+                           code_store_.View());
+        const size_t result_count =
+            std::min(results.size(), static_cast<size_t>(k));
+        const size_t output_offset =
+            static_cast<size_t>(query) * static_cast<size_t>(k);
+        for (size_t result = 0; result < result_count; ++result) {
+          distances[output_offset + result] =
+              ExternalDistance(results[result].distance, metric_type);
+          labels[output_offset + result] =
+              label_map_.empty()
+                  ? results[result].id
+                  : label_map_[static_cast<size_t>(results[result].id)];
+        }
+      } catch (...) {
+        std::lock_guard<std::mutex> lock(search_error_mutex);
+        if (!search_error) {
+          search_error = std::current_exception();
+        }
+      }
+    }
+  }
+  if (search_error) {
+    std::rethrow_exception(search_error);
   }
 }
 

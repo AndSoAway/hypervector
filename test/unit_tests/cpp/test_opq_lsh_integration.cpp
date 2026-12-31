@@ -24,12 +24,20 @@ TEST(OPQIntegration, RoutedSearchMatchesWrapperBeforeAndAfterReload) {
     options.opq_iterations = 2;
     options.opq_training_rows = 16384;
     options.pq_parameters.niter = 3;
+    options.pq_parameters.seed = 2026;
+    options.pq_parameters.nredo = 2;
+    options.pq_parameters.max_points_per_centroid = 64;
     hypervec::IndexOPQ source(d, options);
     ASSERT_NE(dynamic_cast<const hypervec::OPQMatrix*>(source.transform.get()),
               nullptr);
     ASSERT_NE(dynamic_cast<const hypervec::IndexIVFPQ*>(source.index.get()),
               nullptr);
     EXPECT_FALSE(source.Ivf().by_residual);
+    EXPECT_EQ(source.Ivf().pq_parameters.niter, options.pq_parameters.niter);
+    EXPECT_EQ(source.Ivf().pq_parameters.seed, options.pq_parameters.seed);
+    EXPECT_EQ(source.Ivf().pq_parameters.nredo, options.pq_parameters.nredo);
+    EXPECT_EQ(source.Ivf().pq_parameters.max_points_per_centroid,
+              options.pq_parameters.max_points_per_centroid);
     source.Train(n, data.data());
     source.Add(n, data.data());
 
@@ -48,6 +56,20 @@ TEST(OPQIntegration, RoutedSearchMatchesWrapperBeforeAndAfterReload) {
     EXPECT_EQ(loaded_options.opq_training_rows, options.opq_training_rows);
     EXPECT_EQ(loaded_options.pq_parameters.niter,
               options.pq_parameters.niter);
+    EXPECT_EQ(loaded_options.pq_parameters.seed, options.pq_parameters.seed);
+    EXPECT_EQ(loaded_options.pq_parameters.nredo, options.pq_parameters.nredo);
+    EXPECT_EQ(loaded_options.pq_parameters.max_points_per_centroid,
+              options.pq_parameters.max_points_per_centroid);
+    EXPECT_EQ(loaded_opq->Ivf().pq_parameters.niter,
+              options.pq_parameters.niter);
+    EXPECT_EQ(loaded_opq->Ivf().pq_parameters.seed, options.pq_parameters.seed);
+    EXPECT_EQ(loaded_opq->Ivf().pq_parameters.max_points_per_centroid,
+              options.pq_parameters.max_points_per_centroid);
+    EXPECT_EQ(loaded_opq->Rotation().parameters.max_training_rows,
+              options.opq_training_rows);
+    EXPECT_EQ(loaded_opq->Rotation()
+                  .parameters.pq_parameters.max_points_per_centroid,
+              options.pq_parameters.max_points_per_centroid);
     EXPECT_EQ(loaded_opq->fourcc(), hypervec::fourcc("IOPQ"));
     EXPECT_EQ(loaded->n_total, source.n_total);
     EXPECT_EQ(loaded->d, source.d);
@@ -73,6 +95,42 @@ TEST(OPQIntegration, RoutedSearchMatchesWrapperBeforeAndAfterReload) {
         }
       }
     }
+  }
+}
+
+TEST(OPQIntegration, TrainsEmbeddedPQWithConfiguredParameters) {
+  constexpr hypervec::idx_t n = 128, d = 8, m = 4;
+  constexpr int bits = 2;
+  std::vector<float> data(static_cast<size_t>(n * d));
+  for (size_t i = 0; i < data.size(); ++i) {
+    data[i] = std::sin(static_cast<float>(i) * 0.17F) +
+              std::cos(static_cast<float>(i) * 0.31F);
+  }
+
+  hypervec::OPQIndexOptions options;
+  options.nlist = 4;
+  options.m_pq = m;
+  options.nbits = bits;
+  options.opq_iterations = 1;
+  options.pq_parameters.niter = 2;
+  options.pq_parameters.seed = 4242;
+  options.pq_parameters.nredo = 1;
+  options.pq_parameters.max_points_per_centroid = 0;
+
+  hypervec::IndexOPQ index(d, options);
+  index.Train(n, data.data());
+
+  const std::vector<float> rotated = index.Rotation().Apply(n, data.data());
+  hypervec::ProductQuantizer expected(d, m, bits);
+  expected.Train(n, rotated.data(), options.pq_parameters);
+  hypervec::ProductQuantizer defaults(d, m, bits);
+  defaults.Train(n, rotated.data(), hypervec::PQParameters{});
+  ASSERT_EQ(expected.centroids.size(), defaults.centroids.size());
+  EXPECT_NE(expected.centroids, defaults.centroids);
+  const auto& actual = index.Ivf().pq.centroids;
+  ASSERT_EQ(actual.size(), expected.centroids.size());
+  for (size_t i = 0; i < actual.size(); ++i) {
+    EXPECT_NEAR(actual[i], expected.centroids[i], 1e-5F);
   }
 }
 

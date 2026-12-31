@@ -239,7 +239,7 @@ void IndexIVFPQ::Train(idx_t n, const float* x) {
 
   std::vector<float> trained_centroids = TrainCoarseCentroids(n, x);
   ProductQuantizer trained_pq(pq.d, pq.M, pq.nbits);
-  PQParameters pq_params;
+  PQParameters pq_params = pq_parameters;
   ProductQuantizerAdapter trained_quantizer(trained_pq, pq_params);
 
   if (by_residual) {

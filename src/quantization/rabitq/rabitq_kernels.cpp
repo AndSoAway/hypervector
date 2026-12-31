@@ -42,6 +42,12 @@ inline uint64_t LowBitsMask(size_t bits) {
   return (uint64_t{1} << bits) - 1;
 }
 
+inline uint64_t LoadU64(const uint8_t* ptr) {
+  uint64_t value = 0;
+  std::memcpy(&value, ptr, sizeof(value));
+  return value;
+}
+
 // Word-parallel scan shared by the NONE and AVX2 specializations. In a TU
 // compiled with -mavx2 every __builtin_popcountll below is one POPCNT
 // instruction; without it GCC/Clang emit an inlined SWAR fold (~15 ALU ops).
@@ -55,45 +61,47 @@ inline PopcntStats PopcntStatsWords(const uint8_t* code,
   const size_t full_words = bit_bytes / 8;
   const size_t words = (bit_bytes + 7) / 8;
   const size_t valid_bits = std::min(bit_count, bit_bytes * 8);
-  const uint64_t* cw = reinterpret_cast<const uint64_t*>(code);
-  const uint64_t* p0 = reinterpret_cast<const uint64_t*>(sq_planes);
-  const uint64_t* p1 = p0 + words;
-  const uint64_t* p2 = p0 + 2 * words;
-  const uint64_t* p3 = p0 + 3 * words;
+  const uint8_t* p0 = sq_planes;
+  const uint8_t* p1 = p0 + words * sizeof(uint64_t);
+  const uint8_t* p2 = p0 + 2 * words * sizeof(uint64_t);
+  const uint8_t* p3 = p0 + 3 * words * sizeof(uint64_t);
 
   uint64_t ones = 0;
   uint64_t m0 = 0, m1 = 0, m2 = 0, m3 = 0;
   const size_t full_valid_words = std::min(full_words, valid_bits / 64);
   size_t w = 0;
   for (; w < full_valid_words; ++w) {
-    const uint64_t x = cw[w];
+    const size_t offset = w * sizeof(uint64_t);
+    const uint64_t x = LoadU64(code + offset);
     ones += static_cast<uint64_t>(__builtin_popcountll(x));
-    m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[w]));
-    m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[w]));
-    m2 += static_cast<uint64_t>(__builtin_popcountll(x & p2[w]));
-    m3 += static_cast<uint64_t>(__builtin_popcountll(x & p3[w]));
+    m0 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p0 + offset)));
+    m1 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p1 + offset)));
+    m2 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p2 + offset)));
+    m3 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p3 + offset)));
   }
   for (; w < full_words; ++w) {
+    const size_t offset = w * sizeof(uint64_t);
     const size_t bit_start = w * 64;
     const uint64_t mask =
         LowBitsMask(valid_bits > bit_start ? valid_bits - bit_start : 0);
-    const uint64_t x = cw[w] & mask;
+    const uint64_t x = LoadU64(code + offset) & mask;
     ones += static_cast<uint64_t>(__builtin_popcountll(x));
-    m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[w]));
-    m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[w]));
-    m2 += static_cast<uint64_t>(__builtin_popcountll(x & p2[w]));
-    m3 += static_cast<uint64_t>(__builtin_popcountll(x & p3[w]));
+    m0 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p0 + offset)));
+    m1 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p1 + offset)));
+    m2 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p2 + offset)));
+    m3 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p3 + offset)));
   }
   if (full_words < words) {
+    const size_t offset = full_words * sizeof(uint64_t);
     uint64_t x = 0;
-    std::memcpy(&x, code + full_words * 8, bit_bytes - full_words * 8);
+    std::memcpy(&x, code + offset, bit_bytes - offset);
     const size_t bit_start = full_words * 64;
     x &= LowBitsMask(valid_bits > bit_start ? valid_bits - bit_start : 0);
     ones += static_cast<uint64_t>(__builtin_popcountll(x));
-    m0 += static_cast<uint64_t>(__builtin_popcountll(x & p0[full_words]));
-    m1 += static_cast<uint64_t>(__builtin_popcountll(x & p1[full_words]));
-    m2 += static_cast<uint64_t>(__builtin_popcountll(x & p2[full_words]));
-    m3 += static_cast<uint64_t>(__builtin_popcountll(x & p3[full_words]));
+    m0 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p0 + offset)));
+    m1 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p1 + offset)));
+    m2 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p2 + offset)));
+    m3 += static_cast<uint64_t>(__builtin_popcountll(x & LoadU64(p3 + offset)));
   }
   // Bit-plane weights are additive, not bitwise-OR: m_k can exceed 2^k, so
   // overlapping bit ranges must carry (OR would silently drop matches).

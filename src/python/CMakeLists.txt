@@ -193,28 +193,28 @@ target_link_libraries(swighypervec PRIVATE
 )
 
 target_link_libraries(swighypervec_avx2 PRIVATE
-  hypervec_avx2
+  hypervec
   Python::Module
   Python::NumPy
   OpenMP::OpenMP_CXX
 )
 
 target_link_libraries(swighypervec_avx512 PRIVATE
-  hypervec_avx512
+  hypervec
   Python::Module
   Python::NumPy
   OpenMP::OpenMP_CXX
 )
 
 target_link_libraries(swighypervec_avx512_spr PRIVATE
-  hypervec_avx512_spr
+  hypervec
   Python::Module
   Python::NumPy
   OpenMP::OpenMP_CXX
 )
 
 target_link_libraries(swighypervec_sve PRIVATE
-  hypervec_sve
+  hypervec
   Python::Module
   Python::NumPy
   OpenMP::OpenMP_CXX

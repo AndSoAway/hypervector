@@ -107,9 +107,11 @@ TEST(IndexPreTransform, OPQPersistencePreservesPipelineAndTrainingOptions) {
   const std::vector<float> data = TrainingData(n);
   auto opq = std::make_unique<hypervec::OPQMatrix>(8, 4, 2);
   opq->parameters.iterations = 2;
+  opq->parameters.max_training_rows = 64;
   opq->parameters.pq_parameters.niter = 6;
   opq->parameters.pq_parameters.seed = 2026;
   opq->parameters.pq_parameters.nredo = 2;
+  opq->parameters.pq_parameters.max_points_per_centroid = 7;
   auto pq = std::make_unique<hypervec::IndexPQ>(8, 4, 2);
   hypervec::IndexPreTransform source(std::move(opq), std::move(pq));
   source.Train(n, data.data());
@@ -134,9 +136,11 @@ TEST(IndexPreTransform, OPQPersistencePreservesPipelineAndTrainingOptions) {
   EXPECT_EQ(restored_opq->subquantizer_count, 4);
   EXPECT_EQ(restored_opq->nbits, 2);
   EXPECT_EQ(restored_opq->parameters.iterations, 2);
+  EXPECT_EQ(restored_opq->parameters.max_training_rows, 64);
   EXPECT_EQ(restored_opq->parameters.pq_parameters.niter, 6);
   EXPECT_EQ(restored_opq->parameters.pq_parameters.seed, 2026);
   EXPECT_EQ(restored_opq->parameters.pq_parameters.nredo, 2);
+  EXPECT_EQ(restored_opq->parameters.pq_parameters.max_points_per_centroid, 7);
   EXPECT_EQ(restored_opq->matrix,
             dynamic_cast<hypervec::OPQMatrix*>(source.transform.get())->matrix);
 

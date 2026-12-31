@@ -12,7 +12,9 @@
 #include <index/nsg/index_nsg.h>
 #include <persistence/index_io.h>
 #include <persistence/io.h>
+#include <quantization/quantizer.h>
 #include <utils/distances/distance_computer.h>
+#include <utils/log/assert.h>
 #include <utils/log/exception.h>
 #include <utils/selector/id_selector.h>
 
@@ -60,6 +62,69 @@ void ExpectSameSearch(const hypervec::Index& expected,
     EXPECT_FLOAT_EQ(actual_distances[result], expected_distances[result]);
   }
 }
+
+class SearchFailureDistanceComputer final : public hypervec::DistanceComputer {
+ public:
+  explicit SearchFailureDistanceComputer(hypervec::EncodedVectorView store)
+      : store_(store) {}
+
+  void SetQuery(const float* query) override { query_ = *query; }
+
+  float operator()(hypervec::idx_t index) override {
+    HYPERVEC_THROW_IF_NOT_MSG(
+        query_ != 100000.0F,
+        "SearchFailureQuantizer: injected failure during search");
+    const float difference = Value(index) - query_;
+    return difference * difference;
+  }
+
+  float symmetric_dis(hypervec::idx_t lhs, hypervec::idx_t rhs) override {
+    const float difference = Value(lhs) - Value(rhs);
+    return difference * difference;
+  }
+
+ private:
+  float Value(hypervec::idx_t index) const {
+    float value = 0.0F;
+    std::memcpy(&value, store_.Code(index), sizeof(value));
+    return value;
+  }
+
+  hypervec::EncodedVectorView store_;
+  float query_ = 0.0F;
+};
+
+class SearchFailureQuantizer final : public hypervec::Quantizer {
+ public:
+  std::string_view TypeName() const noexcept override {
+    return "search-failure";
+  }
+  hypervec::idx_t Dimension() const noexcept override { return 1; }
+  hypervec::MetricType Metric() const noexcept override {
+    return hypervec::kMetricL2;
+  }
+  bool NeedsTraining() const noexcept override { return false; }
+  bool IsTrained() const noexcept override { return true; }
+  size_t CodeSize() const noexcept override { return sizeof(float); }
+
+ protected:
+  void TrainImpl(hypervec::idx_t, const float*) override {}
+
+  void EncodeImpl(hypervec::idx_t count, const float* vectors,
+                  uint8_t* codes) const override {
+    std::memcpy(codes, vectors, static_cast<size_t>(count) * sizeof(float));
+  }
+
+  void DecodeImpl(hypervec::idx_t count, const uint8_t* codes,
+                  float* vectors) const override {
+    std::memcpy(vectors, codes, static_cast<size_t>(count) * sizeof(float));
+  }
+
+  std::unique_ptr<hypervec::DistanceComputer> CreateDistanceComputerImpl(
+      hypervec::EncodedVectorView store) const override {
+    return std::make_unique<SearchFailureDistanceComputer>(store);
+  }
+};
 
 }  // namespace
 
@@ -441,6 +506,26 @@ TEST(IndexNSG, EqualDistanceResultsBreakTiesByNodeId) {
   EXPECT_EQ(labels, (std::array<hypervec::idx_t, 2>{0, 1}));
   EXPECT_FLOAT_EQ(distances[0], 1.0F);
   EXPECT_FLOAT_EQ(distances[1], 1.0F);
+}
+
+TEST(IndexNSG, ParallelSearchPropagatesWorkerExceptions) {
+  constexpr hypervec::idx_t count = 16;
+  std::vector<float> database(static_cast<size_t>(count));
+  for (hypervec::idx_t i = 0; i < count; ++i) {
+    database[static_cast<size_t>(i)] = static_cast<float>(i);
+  }
+  auto options = ExhaustiveOptions();
+  options.build_threads = 1;
+  hypervec::IndexNSG index(std::make_unique<SearchFailureQuantizer>(),
+                           options);
+  index.Build(count, database.data());
+
+  const std::array<float, 2> queries = {100000.0F, 100000.0F};
+  std::array<float, 2> distances{};
+  std::array<hypervec::idx_t, 2> labels{};
+  EXPECT_THROW(index.Search(2, queries.data(), 1, distances.data(),
+                            labels.data()),
+               hypervec::HypervecException);
 }
 
 TEST(NSGIndexBuildStats, ResetAndCombineCoverBothBuildPhases) {

@@ -204,9 +204,9 @@ TEST(RaBitQQuantizer, LookupMatchesSequentialSumWithUnalignedCodes) {
         }
         const float expected = static_cast<float>(
             std::max(0.0, query_norm + norm - 2.0 * scale * sum));
-        EXPECT_FLOAT_EQ(
+        EXPECT_NEAR(
             quantizer.EstimateSquaredDistanceWithLut(query_norm, code, lut),
-            expected)
+            expected, 1e-4F * (1.0F + std::abs(expected)))
             << "dimension=" << dimension << " pattern=" << int(pattern);
       }
     }
@@ -240,7 +240,7 @@ TEST(RaBitQQuantizer, LookupKeepsInputAndFactorValidation) {
           hypervec::HypervecException);
     }
   }
-  lut[0].fill(std::numeric_limits<double>::quiet_NaN());
+  lut[0].fill(std::numeric_limits<float>::quiet_NaN());
   EXPECT_THROW(quantizer.EstimateSquaredDistanceWithLut(0, code.data(), lut),
                hypervec::HypervecException);
 }
@@ -458,6 +458,73 @@ TEST(RaBitQQuantizer, PopcntKernelsMaskTailBitsConsistently) {
           &code, plane_bytes, 1, 4);
   EXPECT_EQ(neon.ones, scalar.ones);
   EXPECT_EQ(neon.cross, scalar.cross);
+#endif
+}
+
+TEST(RaBitQQuantizer, BatchDistancesMatchScalarWithUnalignedCodesAndTail) {
+  for (hypervec::idx_t d : {6, 64, 512}) {
+    hypervec::RaBitQQuantizer quantizer(d);
+    auto base = MakeVectors(19, d);
+    auto query = MakeVectors(1, d);
+    std::vector<uint8_t> storage(19 * quantizer.CodeSize() + 1);
+    auto* codes = storage.data() + 1;
+    quantizer.Encode(19, base.data(), codes);
+    std::vector<float> rotated(quantizer.RotatedDimension());
+    quantizer.Transform(query.data(), rotated.data());
+    hypervec::RaBitQQuantizer::DistanceLut lut;
+    quantizer.PrepareDistanceLut(rotated.data(), &lut);
+    const float norm = SquaredNorm(query.data(), d);
+    std::vector<float> batch(19);
+    quantizer.EstimateSquaredDistancesWithLut(norm, codes, 19, lut,
+                                              batch.data());
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const float scalar = quantizer.EstimateSquaredDistanceWithLut(
+          norm, codes + i * quantizer.CodeSize(), lut);
+      EXPECT_NEAR(batch[i], scalar, 1e-4F * std::max(1.0F, scalar));
+    }
+  }
+}
+
+TEST(RaBitQQuantizer, PopcntKernelsHandleUnalignedCodeAndPlanes) {
+  constexpr size_t kBitBytes = 16;
+  constexpr size_t kBitCount = 16;
+  const uint64_t code_words[2] = {0x0123456789ABCDEFULL,
+                                  0x0FEDCBA987654321ULL};
+  const uint64_t planes[4 * 2] = {
+      0x00FF00FF00FF00FFULL, 0x0F0F0F0F0F0F0F0FULL,
+      0x1111222233334444ULL, 0x5555666677778888ULL,
+      0xAAAAAAAA55555555ULL, 0xFFFF0000FFFF0000ULL,
+      0x8000000000000001ULL, 0x123456789ABCDEF0ULL};
+  const auto expected =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::NONE>(
+          reinterpret_cast<const uint8_t*>(code_words),
+          reinterpret_cast<const uint8_t*>(planes), kBitBytes, kBitCount);
+
+  std::vector<uint8_t> code_storage(kBitBytes + 3, 0);
+  std::vector<uint8_t> plane_storage(4 * kBitBytes + 3, 0);
+  uint8_t* code = code_storage.data() + 1;
+  uint8_t* plane_bytes = plane_storage.data() + 1;
+  std::memcpy(code, code_words, kBitBytes);
+  std::memcpy(plane_bytes, planes, 4 * kBitBytes);
+
+  const auto scalar =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::NONE>(
+          code, plane_bytes, kBitBytes, kBitCount);
+  EXPECT_EQ(scalar.ones, expected.ones);
+  EXPECT_EQ(scalar.cross, expected.cross);
+#if defined(COMPILE_SIMD_AVX2) && defined(__x86_64__)
+  const auto avx2 =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::AVX2>(
+          code, plane_bytes, kBitBytes, kBitCount);
+  EXPECT_EQ(avx2.ones, expected.ones);
+  EXPECT_EQ(avx2.cross, expected.cross);
+#endif
+#if defined(__ARM_NEON) || defined(__aarch64__)
+  const auto neon =
+      hypervec::rabitq_kernels::PopcntStatsImpl<hypervec::SIMDLevel::ARM_NEON>(
+          code, plane_bytes, kBitBytes, kBitCount);
+  EXPECT_EQ(neon.ones, expected.ones);
+  EXPECT_EQ(neon.cross, expected.cross);
 #endif
 }
 

@@ -18,6 +18,11 @@ namespace hypervec {
  * computed exactly using fvec_L2sqr / fvec_inner_product.  This is the
  * simplest IVF variant and serves as the base for quantized variants. */
 struct IndexIVFFlat : IndexIVF {
+  /** Opt-in batched scan; not serialized. Kept off by default because the
+   * existing vectorized single-vector scan is faster on tested AVX2/AVX-512
+   * builds. */
+  bool use_batch4 = false;
+
   explicit IndexIVFFlat(idx_t d = 0, idx_t nlist = 0,
                         MetricType metric = kMetricL2);
 

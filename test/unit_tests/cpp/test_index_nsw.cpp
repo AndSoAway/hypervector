@@ -61,6 +61,9 @@ class ThrowingDistanceComputer final : public hypervec::DistanceComputer {
   void SetQuery(const float* query) override { query_ = *query; }
 
   float operator()(hypervec::idx_t index) override {
+    HYPERVEC_THROW_IF_NOT_MSG(
+        query_ != 100000.0F,
+        "ThrowingQuantizer: injected failure during search");
     const float difference = Value(index) - query_;
     return difference * difference;
   }
@@ -366,6 +369,24 @@ TEST(IndexNSW, FailedBatchDoesNotPublishCodesOrGraph) {
   EXPECT_EQ(index.Graph().NodeCount(), 0U);
   EXPECT_EQ(index.EntryPoint(), hypervec::kInvalidGraphId);
   EXPECT_EQ(index.BuildStats().inserted_nodes, 0U);
+}
+
+TEST(IndexNSW, ParallelSearchPropagatesWorkerExceptions) {
+  hypervec::NSWIndexOptions options;
+  options.max_degree = 1;
+  options.ef_construction = 3;
+  options.ef_search = 3;
+  options.build_threads = 1;
+  hypervec::IndexNSW index(std::make_unique<ThrowingQuantizer>(), options);
+  const std::array<float, 2> database = {0.0F, 1.0F};
+  index.Add(2, database.data());
+
+  const std::array<float, 2> queries = {100000.0F, 100000.0F};
+  std::array<float, 2> distances{};
+  std::array<hypervec::idx_t, 2> labels{};
+  EXPECT_THROW(index.Search(2, queries.data(), 1, distances.data(),
+                            labels.data()),
+               hypervec::HypervecException);
 }
 
 TEST(IndexNSW, ReconstructCapabilitiesResetAndInputValidation) {
